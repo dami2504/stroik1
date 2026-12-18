@@ -664,7 +664,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                       strokeWidth={isHollow ? 2.2 : 1}
                     />
 
-                    {/* Status mark above staff (color + symbol accessibility) */}
+                    {/* Status mark above staff (color + explicit direction symbol) */}
                     {status === 'pure' && (
                       <text
                         x={pn.x}
@@ -677,7 +677,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                         ✓
                       </text>
                     )}
-                    {(status === 'off' || status === 'missed') && (
+                    {status === 'missed' && (
                       <text
                         x={pn.x}
                         y={rowTop + 22}
@@ -689,16 +689,22 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                         ×
                       </text>
                     )}
-                    {status === 'adjusted' && (
+                    {(status === 'adjusted' || status === 'off') && (
                       <text
                         x={pn.x}
                         y={rowTop + 22}
-                        fontSize="11"
+                        fontSize="13"
                         fontWeight="700"
-                        fill={palette.adjusted}
+                        fill={status === 'off' ? palette.off : palette.adjusted}
                         textAnchor="middle"
                       >
-                        ≈
+                        {evalInfo?.avgCents !== null && evalInfo?.avgCents !== undefined
+                          ? evalInfo.avgCents < -5
+                            ? '↑'
+                            : evalInfo.avgCents > 5
+                            ? '↓'
+                            : '≈'
+                          : '×'}
                       </text>
                     )}
 

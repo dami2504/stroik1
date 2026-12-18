@@ -39,6 +39,7 @@ import {
   ViolinStringName,
 } from '../types';
 import { SheetMusic } from './SheetMusic';
+import { ScrollingStaff } from './ScrollingStaff';
 import { ViolinFingerboard } from './ViolinFingerboard';
 
 interface ValidatorViewProps {
@@ -85,10 +86,12 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   const [isFinished, setIsFinished] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
   const [isDemoPlaying, setIsDemoPlaying] = useState(false);
+  const [countInValue, setCountInValue] = useState<number | null>(null);
   const [droneOn, setDroneOn] = useState(false);
-  const [holdProgress, setHoldProgress] = useState(0); // 0..1
+  const [holdProgress, setHoldProgress] = useState(0);
+  const [useCountIn, setUseCountIn] = useState(true);
   const [showOptions, setShowOptions] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
   );
 
   // Optional microphone-free test/simulation controls
@@ -96,13 +99,28 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   const [simCents, setSimCents] = useState(0);
   const [simHolding, setSimHolding] = useState(false);
 
+  // Exact fractional beat position shared directly with ScrollingStaff (60/120fps rAF)
+  const playheadBeatRef = useRef<number>(0);
+
+  // Precompute start/end beat for every note
+  const noteTimeline = useMemo(() => {
+    let cursor = 0;
+    const arr = piece.notes.map((n) => {
+      const beats = DURATION_BEATS[n.duration];
+      const entry = { start: cursor, end: cursor + beats, beats };
+      cursor += beats;
+      return entry;
+    });
+    return { notes: arr, totalBeats: cursor };
+  }, [piece.notes]);
+
   const holdStartRef = useRef<number | null>(null);
   const lastPureSeenRef = useRef<number>(0);
   const noteCentsSamplesRef = useRef<number[]>([]);
   const hadBadAttemptRef = useRef(false);
-  const demoTimerRef = useRef<number | null>(null);
-  const tempoTimerRef = useRef<number | null>(null);
+  const tempoRafRef = useRef<number>(0);
   const savedForRunRef = useRef(false);
+  const demoModeRef = useRef(false);
 
   const currentIndexRef = useRef(currentIndex);
   currentIndexRef.current = currentIndex;
@@ -116,30 +134,29 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   simHoldingRef.current = simHolding;
   const detectedFreqRef = useRef(detectedFreq);
   detectedFreqRef.current = detectedFreq;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const bpmRef = useRef(bpm);
+  bpmRef.current = bpm;
 
-  const stopDemo = useCallback(() => {
-    if (demoTimerRef.current !== null) {
-      window.clearTimeout(demoTimerRef.current);
-      demoTimerRef.current = null;
+  const stopContinuousLoop = useCallback(() => {
+    if (tempoRafRef.current) {
+      cancelAnimationFrame(tempoRafRef.current);
+      tempoRafRef.current = 0;
     }
-    setIsDemoPlaying(false);
-    stopReferenceTone();
-  }, []);
-
-  const stopTempoSession = useCallback(() => {
-    if (tempoTimerRef.current !== null) {
-      window.clearTimeout(tempoTimerRef.current);
-      tempoTimerRef.current = null;
-    }
+    demoModeRef.current = false;
     setSessionActive(false);
+    setIsDemoPlaying(false);
+    setCountInValue(null);
+    stopReferenceTone();
   }, []);
 
   const resetPractice = useCallback(
     (newPiece?: Piece) => {
-      stopDemo();
-      stopTempoSession();
+      stopContinuousLoop();
       const target = newPiece ?? piece;
       setCurrentIndex(0);
+      playheadBeatRef.current = 0;
       setEvaluations(createInitialEvaluations(target.notes.length));
       setIsFinished(false);
       setHoldProgress(0);
@@ -149,7 +166,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       hadBadAttemptRef.current = false;
       savedForRunRef.current = false;
     },
-    [piece, stopDemo, stopTempoSession]
+    [piece, stopContinuousLoop]
   );
 
   useEffect(() => {
@@ -162,11 +179,10 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
   useEffect(() => {
     return () => {
-      stopDemo();
-      stopTempoSession();
+      stopContinuousLoop();
       stopDroneTone();
     };
-  }, [stopDemo, stopTempoSession]);
+  }, [stopContinuousLoop]);
 
   const handleToggleDrone = () => {
     if (droneOn) {
@@ -275,15 +291,25 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         setSimHolding(false);
         finalizePractice(nextEvals);
       } else {
-        setCurrentIndex(idx + 1);
+        const nextIdx = idx + 1;
+        setCurrentIndex(nextIdx);
+        // Smoothly glide playhead target beat to the next note
+        playheadBeatRef.current = noteTimeline.notes[nextIdx]?.start ?? 0;
       }
     },
-    [piece.notes.length, settings.playClickDuringPractice, finalizePractice]
+    [piece.notes.length, noteTimeline.notes, settings.playClickDuringPractice, finalizePractice]
   );
 
-  // WAIT (Krok po kroku) mode live pitch validation with 180ms grace period against mic flickers
+  // Keep playhead synced smoothly in wait mode when idle
   useEffect(() => {
-    if (settings.validatorMode !== 'wait' || isFinished || isDemoPlaying) return;
+    if (!sessionActive && !isDemoPlaying) {
+      playheadBeatRef.current = noteTimeline.notes[currentIndex]?.start ?? 0;
+    }
+  }, [currentIndex, sessionActive, isDemoPlaying, noteTimeline.notes]);
+
+  // WAIT (Krok po kroku) mode live pitch validation with 180ms grace period
+  useEffect(() => {
+    if (settings.validatorMode !== 'wait' || sessionActive || isFinished || isDemoPlaying) return;
     const now = performance.now();
 
     if (hint.state === 'pure') {
@@ -311,7 +337,6 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       }
     }
 
-    // Only reset hold timer if we haven't seen a pure tone for > 180ms
     if (holdStartRef.current !== null && now - lastPureSeenRef.current > 180) {
       holdStartRef.current = null;
       setHoldProgress(0);
@@ -321,14 +346,14 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
     hint,
     settings.validatorMode,
     settings.holdMs,
+    sessionActive,
     isFinished,
     isDemoPlaying,
     advanceToNextNote,
   ]);
 
-  // Steady polling loop to finish holding a note even if freq stops changing slightly
   useEffect(() => {
-    if (settings.validatorMode !== 'wait' || isFinished || isDemoPlaying) return;
+    if (settings.validatorMode !== 'wait' || sessionActive || isFinished || isDemoPlaying) return;
     if (hint.state !== 'pure') return;
     const id = window.setInterval(() => {
       if (holdStartRef.current === null) return;
@@ -340,104 +365,165 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       }
     }, 40);
     return () => window.clearInterval(id);
-  }, [hint.state, settings.validatorMode, settings.holdMs, isFinished, isDemoPlaying, advanceToNextNote]);
+  }, [hint.state, settings.validatorMode, settings.holdMs, sessionActive, isFinished, isDemoPlaying, advanceToNextNote]);
 
-  // TEMPO (W tempie) play-along mode
-  const startTempoSession = () => {
-    stopDemo();
-    resetPractice();
-    setSessionActive(true);
-    const ctx = getAudioContext();
+  // Smooth continuous scrolling engine (shared for Play-Along Validation AND Demo Playback!)
+  const startSmoothRun = useCallback(
+    (isDemo: boolean) => {
+      stopContinuousLoop();
+      const freshEvals = createInitialEvaluations(piece.notes.length);
+      setEvaluations(freshEvals);
+      evaluationsRef.current = freshEvals;
+      setIsFinished(false);
+      savedForRunRef.current = false;
+      setCurrentIndex(0);
+      currentIndexRef.current = 0;
 
-    const stepNote = (idx: number) => {
-      if (idx >= piece.notes.length) {
-        setSessionActive(false);
-        setIsFinished(true);
-        finalizePractice(evaluationsRef.current);
-        return;
-      }
+      const ctx = getAudioContext();
+      const beatsPerBar = (piece.timeSignature.num * 4) / piece.timeSignature.den;
+      const startBeat = !isDemo && useCountIn ? -beatsPerBar : 0;
+      const startTime = performance.now();
+      playheadBeatRef.current = startBeat;
 
-      setCurrentIndex(idx);
-      setEvaluations((prev) =>
-        prev.map((ev, i) => (i === idx ? { ...ev, status: 'active' } : ev))
-      );
+      demoModeRef.current = isDemo;
+      if (isDemo) setIsDemoPlaying(true);
+      else setSessionActive(true);
 
-      const note = piece.notes[idx];
-      const beats = DURATION_BEATS[note.duration];
-      const durMs = (beats * 60000) / bpm;
+      let lastClickBeat = Math.floor(startBeat) - 1;
+      let activeIdx = -1;
+      let perNoteSamples: number[] = [];
+      let lastCountShown: number | null = null;
 
-      if (settings.playClickDuringPractice) {
-        scheduleMetronomeClick(ctx.currentTime + 0.01, idx === 0 ? 2 : 1);
-      }
-
-      const samples: number[] = [];
-      const sampleInterval = window.setInterval(() => {
-        const freq =
-          simEnabledRef.current && simHoldingRef.current
-            ? midiToFreq(note.midi, settings.a4) * Math.pow(2, simCentsRef.current / 1200)
-            : detectedFreqRef.current;
-        if (freq && freq > 0) {
-          const c = 1200 * Math.log2(freq / midiToFreq(note.midi, settings.a4));
-          samples.push(c);
-        }
-      }, 60);
-
-      tempoTimerRef.current = window.setTimeout(() => {
-        window.clearInterval(sampleInterval);
+      const finalizeNoteAt = (idx: number) => {
+        if (idx < 0 || idx >= piece.notes.length) return;
+        const samples = perNoteSamples;
         let status: NoteEvaluation['status'] = 'missed';
         let avgCents: number | null = null;
         if (samples.length > 0) {
           avgCents = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
           const absAvg = Math.abs(avgCents);
-          if (absAvg <= settings.toleranceCents) status = 'pure';
-          else if (absAvg <= settings.toleranceCents * 2) status = 'adjusted';
+          const tol = settingsRef.current.toleranceCents;
+          if (absAvg <= tol) status = 'pure';
+          else if (absAvg <= tol * 2.2) status = 'adjusted';
           else status = 'off';
         }
-        setEvaluations((prev) => {
-          const updated = prev.map((ev, i) =>
-            i === idx ? { status, avgCents, lastCents: avgCents, attempts: ev.attempts + 1 } : ev
-          );
-          evaluationsRef.current = updated;
-          return updated;
-        });
-        stepNote(idx + 1);
-      }, durMs);
-    };
+        const updated = evaluationsRef.current.map((ev, i) =>
+          i === idx
+            ? { status, avgCents, lastCents: avgCents, attempts: ev.attempts + 1 }
+            : ev
+        );
+        evaluationsRef.current = updated;
+        setEvaluations(updated);
+      };
 
-    stepNote(0);
-  };
+      const frame = (now: number) => {
+        const elapsedSec = (now - startTime) / 1000;
+        const beatPos = startBeat + elapsedSec * (bpmRef.current / 60);
+        playheadBeatRef.current = beatPos;
 
-  const toggleDemoPlayback = () => {
-    if (isDemoPlaying) {
-      stopDemo();
-      return;
-    }
-    stopTempoSession();
-    setIsFinished(false);
-    setIsDemoPlaying(true);
+        // Metronome click on every integer beat (including count-in!)
+        const intBeat = Math.floor(beatPos);
+        if (intBeat > lastClickBeat && beatPos < noteTimeline.totalBeats) {
+          lastClickBeat = intBeat;
+          const isCountIn = intBeat < 0;
+          if (isCountIn || (!isDemo && settingsRef.current.playClickDuringPractice)) {
+            const isDownbeat = ((intBeat % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
+            scheduleMetronomeClick(ctx.currentTime + 0.005, isDownbeat ? 2 : 0);
+          }
+        }
 
-    const playAt = (idx: number) => {
-      if (idx >= piece.notes.length) {
-        setIsDemoPlaying(false);
-        return;
-      }
-      setCurrentIndex(idx);
-      const note = piece.notes[idx];
-      const beats = DURATION_BEATS[note.duration];
-      const durSec = (beats * 60) / bpm;
-      playReferenceTone(midiToFreq(note.midi, settings.a4), Math.max(0.22, durSec * 0.92), 0.22);
-      demoTimerRef.current = window.setTimeout(() => {
-        playAt(idx + 1);
-      }, durSec * 1000);
-    };
+        // Count-in indicator (4, 3, 2, 1)
+        if (beatPos < 0) {
+          const val = Math.ceil(-beatPos);
+          if (val !== lastCountShown) {
+            lastCountShown = val;
+            setCountInValue(val);
+          }
+        } else if (lastCountShown !== null) {
+          lastCountShown = null;
+          setCountInValue(null);
+        }
 
-    playAt(currentIndex >= piece.notes.length - 1 ? 0 : currentIndex);
-  };
+        // Find active note under the playhead
+        if (beatPos >= 0 && beatPos < noteTimeline.totalBeats) {
+          let foundIdx = noteTimeline.notes.length - 1;
+          for (let i = 0; i < noteTimeline.notes.length; i++) {
+            const nt = noteTimeline.notes[i];
+            if (beatPos >= nt.start && beatPos < nt.end) {
+              foundIdx = i;
+              break;
+            }
+          }
+
+          if (foundIdx !== activeIdx) {
+            if (!isDemo && activeIdx >= 0) {
+              finalizeNoteAt(activeIdx);
+            }
+            activeIdx = foundIdx;
+            perNoteSamples = [];
+            currentIndexRef.current = foundIdx;
+            setCurrentIndex(foundIdx);
+
+            if (isDemo) {
+              const note = piece.notes[foundIdx];
+              const durSec = (noteTimeline.notes[foundIdx].beats * 60) / bpmRef.current;
+              playReferenceTone(
+                midiToFreq(note.midi, settingsRef.current.a4),
+                Math.max(0.22, durSec * 0.9),
+                0.22
+              );
+            }
+          }
+
+          // Sample live pitch continuously while note glides across the playhead
+          if (!isDemo && activeIdx >= 0) {
+            const note = piece.notes[activeIdx];
+            const targetFreq = midiToFreq(note.midi, settingsRef.current.a4);
+            const freq =
+              simEnabledRef.current && simHoldingRef.current
+                ? targetFreq * Math.pow(2, simCentsRef.current / 1200)
+                : detectedFreqRef.current;
+            if (freq && freq > 0) {
+              const c = 1200 * Math.log2(freq / targetFreq);
+              // Keep samples within reasonable proximity so stray ambient sounds don't skew mean too wildly
+              if (Math.abs(c) <= 220) {
+                perNoteSamples.push(c);
+              }
+            }
+          }
+        }
+
+        // Piece finished!
+        if (beatPos >= noteTimeline.totalBeats) {
+          if (!isDemo && activeIdx >= 0) {
+            finalizeNoteAt(activeIdx);
+          }
+          playheadBeatRef.current = noteTimeline.totalBeats - 0.5;
+          setSessionActive(false);
+          setIsDemoPlaying(false);
+          setCountInValue(null);
+          demoModeRef.current = false;
+          if (!isDemo) {
+            setIsFinished(true);
+            setSimHolding(false);
+            finalizePractice(evaluationsRef.current);
+          }
+          return;
+        }
+
+        tempoRafRef.current = requestAnimationFrame(frame);
+      };
+
+      tempoRafRef.current = requestAnimationFrame(frame);
+    },
+    [piece, noteTimeline, useCountIn, stopContinuousLoop, finalizePractice]
+  );
 
   const handleSelectNote = (idx: number) => {
-    stopDemo();
+    stopContinuousLoop();
     setIsFinished(false);
     setCurrentIndex(idx);
+    playheadBeatRef.current = noteTimeline.notes[idx]?.start ?? 0;
     playReferenceTone(midiToFreq(piece.notes[idx].midi, settings.a4), 1.0, 0.2);
     setEvaluations((prev) =>
       prev.map((ev, i) => {
@@ -452,10 +538,12 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
     playReferenceTone(midiToFreq(midi, settings.a4), 0.85, 0.2);
   };
 
+  // Detailed post-play summary highlighting WHICH FINGERS need adjustment!
   const summary = useMemo(() => {
     const pureCount = evaluations.filter((e) => e.status === 'pure').length;
     const adjustedCount = evaluations.filter((e) => e.status === 'adjusted').length;
     const offCount = evaluations.filter((e) => e.status === 'off' || e.status === 'missed').length;
+    const missedCount = evaluations.filter((e) => e.status === 'missed').length;
     const total = evaluations.length;
     const accuracy = Math.round(((pureCount + adjustedCount * 0.65) / total) * 100);
     const centsVals = evaluations.map((e) => e.avgCents).filter((v): v is number => v !== null);
@@ -464,15 +552,21 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         ? Math.round(centsVals.reduce((a, b) => a + Math.abs(b), 0) / centsVals.length)
         : 0;
 
+    // Group worst notes
     const problemMap = new Map<
-      number,
-      { count: number; centsSum: number; string: ViolinStringName; finger: number }
+      string,
+      { midi: number; count: number; centsSum: number; string: ViolinStringName; finger: number }
     >();
+    // Group worst finger tendencies (1, 2, 3, 4)
+    const fingerTendency = new Map<number, { count: number; centsSum: number }>();
+
     evaluations.forEach((ev, idx) => {
       if ((ev.status === 'adjusted' || ev.status === 'off') && ev.avgCents !== null) {
         const note = piece.notes[idx];
         const fing = getViolinFingering(note.midi, note.string, note.finger);
-        const cur = problemMap.get(note.midi) ?? {
+        const key = `${note.midi}-${fing.string}-${fing.finger}`;
+        const cur = problemMap.get(key) ?? {
+          midi: note.midi,
           count: 0,
           centsSum: 0,
           string: fing.string,
@@ -480,22 +574,48 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         };
         cur.count += 1;
         cur.centsSum += ev.avgCents;
-        problemMap.set(note.midi, cur);
+        problemMap.set(key, cur);
+
+        if (fing.finger > 0) {
+          const ft = fingerTendency.get(fing.finger) ?? { count: 0, centsSum: 0 };
+          ft.count += 1;
+          ft.centsSum += ev.avgCents;
+          fingerTendency.set(fing.finger, ft);
+        }
       }
     });
 
-    const problems = Array.from(problemMap.entries())
-      .map(([midi, data]) => ({
-        midi,
-        name: formatNoteName(midi, settings.notation, preferFlats, true),
+    const problems = Array.from(problemMap.values())
+      .map((data) => ({
+        midi: data.midi,
+        name: formatNoteName(data.midi, settings.notation, preferFlats, true),
         avgCents: Math.round(data.centsSum / data.count),
+        count: data.count,
         string: data.string,
         finger: data.finger,
       }))
       .sort((a, b) => Math.abs(b.avgCents) - Math.abs(a.avgCents))
-      .slice(0, 4);
+      .slice(0, 6);
 
-    return { pureCount, adjustedCount, offCount, total, accuracy, avgAbsCents, problems };
+    const fingerAdvice = Array.from(fingerTendency.entries())
+      .map(([finger, data]) => {
+        const avg = Math.round(data.centsSum / data.count);
+        return { finger, avgCents: avg, count: data.count };
+      })
+      .filter((f) => Math.abs(f.avgCents) >= 8)
+      .sort((a, b) => Math.abs(b.avgCents) - Math.abs(a.avgCents));
+
+    return {
+      pureCount,
+      adjustedCount,
+      offCount,
+      missedCount,
+      total,
+      accuracy,
+      avgAbsCents,
+      problems,
+      fingerAdvice,
+    };
   }, [evaluations, piece.notes, settings.notation, preferFlats]);
 
   const nextPiece = useMemo(() => {
@@ -514,7 +634,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-4">
-      {/* Compact top control bar — single clean row on iPhone */}
+      {/* Compact top control bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <select
@@ -553,7 +673,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
             onClick={() => onUpdateSettings({ compactStaff: !settings.compactStaff })}
             className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
           >
-            {settings.compactStaff ? 'Cały utwór' : 'Jedna linia'}
+            {settings.compactStaff ? 'Cały utwór' : 'Przewijana linia'}
           </button>
 
           <button
@@ -568,20 +688,16 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
           <button
             type="button"
-            onClick={toggleDemoPlayback}
-            className={`p-2 rounded-lg border cursor-pointer ${
+            onClick={() => (isDemoPlaying ? stopContinuousLoop() : startSmoothRun(true))}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
               isDemoPlaying
                 ? 'bg-[#ff5e57] border-[#ff5e57] text-white'
                 : 'bg-[#1c2330] border-[#293345] text-[#f1f5f9] hover:bg-[#242d3d]'
             }`}
-            aria-label={isDemoPlaying ? 'Zatrzymaj wzór' : 'Odtwórz wzór'}
-            title={isDemoPlaying ? 'Stop wzoru' : 'Odtwórz wzór'}
+            title="Posłuchaj utworu z płynącym zapisem"
           >
-            {isDemoPlaying ? (
-              <Square className="w-4 h-4 fill-current" />
-            ) : (
-              <Play className="w-4 h-4 fill-current" />
-            )}
+            {isDemoPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
+            <span className="hidden sm:inline">{isDemoPlaying ? 'Stop wzoru' : 'Wzór'}</span>
           </button>
 
           <button
@@ -610,42 +726,135 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         </div>
       </div>
 
-      {/* Sheet Music (compact 1-row on mobile by default so hints are visible immediately!) */}
-      <SheetMusic
-        piece={piece}
-        currentIndex={currentIndex}
-        evaluations={evaluations}
-        liveCents={isFinished ? null : hint.cents}
-        liveDetectedMidi={isFinished ? null : hint.detectedMidi}
-        isFinished={isFinished}
-        showFingerings={settings.showFingerings}
-        showNoteNames={settings.showNoteNames}
-        notation={settings.notation}
-        lightStaff={settings.lightStaff}
-        compact={settings.compactStaff}
-        onSelectNote={handleSelectNote}
-      />
+      {/* Sheet Music: Smooth 60/120fps Scrolling Staff OR Full Multi-Row Score */}
+      {settings.compactStaff ? (
+        <ScrollingStaff
+          piece={piece}
+          playheadBeatRef={playheadBeatRef}
+          currentIndex={currentIndex}
+          evaluations={evaluations}
+          liveCents={isFinished ? null : hint.cents}
+          liveDetectedMidi={isFinished ? null : hint.detectedMidi}
+          isRunningTempo={sessionActive || isDemoPlaying}
+          isFinished={isFinished}
+          countInValue={countInValue}
+          showFingerings={settings.showFingerings}
+          showNoteNames={settings.showNoteNames}
+          notation={settings.notation}
+          lightStaff={settings.lightStaff}
+          toleranceCents={settings.toleranceCents}
+          onSelectNote={handleSelectNote}
+        />
+      ) : (
+        <SheetMusic
+          piece={piece}
+          currentIndex={currentIndex}
+          evaluations={evaluations}
+          liveCents={isFinished ? null : hint.cents}
+          liveDetectedMidi={isFinished ? null : hint.detectedMidi}
+          isFinished={isFinished}
+          showFingerings={settings.showFingerings}
+          showNoteNames={settings.showNoteNames}
+          notation={settings.notation}
+          lightStaff={settings.lightStaff}
+          compact={false}
+          onSelectNote={handleSelectNote}
+        />
+      )}
 
-      {/* Finish Summary Banner */}
+      {/* Prominent Play-Along Action Strip directly under the staff */}
+      {!isFinished && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#141923] border border-[#293345] rounded-xl px-3 py-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                sessionActive ? stopContinuousLoop() : startSmoothRun(false)
+              }
+              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap ${
+                sessionActive
+                  ? 'bg-[#ff5e57] text-white hover:brightness-110'
+                  : 'bg-[#a4e01a] text-[#0d1f05] hover:brightness-110'
+              }`}
+            >
+              {sessionActive ? (
+                <Square className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current" />
+              )}
+              {sessionActive ? 'Zatrzymaj' : 'Start płynnej gry'}
+            </button>
+
+            <label className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useCountIn}
+                onChange={(e) => setUseCountIn(e.target.checked)}
+                className="accent-[#a4e01a]"
+              />
+              Odliczanie
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBpm((v) => Math.max(35, v - 5))}
+                className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
+                aria-label="Wolniej"
+              >
+                −
+              </button>
+              <span className="font-mono tabular-nums text-[#f1f5f9] min-w-[54px] text-center">
+                {bpm} BPM
+              </span>
+              <button
+                type="button"
+                onClick={() => setBpm((v) => Math.min(160, v + 5))}
+                className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
+                aria-label="Szybciej"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rich Post-Play Summary — specifically which FINGERS need adjustment! */}
       {isFinished && (
         <div className="bg-[#141923] border border-[#a4e01a]/60 rounded-xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold text-[#a4e01a]">
-                ✓ Ukończono: {piece.title}
+                ✓ Podsumowanie gry: {piece.title}
               </h2>
               <p className="text-xs text-[#8fa0b5] mt-0.5">
                 Dokładność: <strong className="text-[#a4e01a] font-mono">{summary.accuracy}%</strong>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 Czyste: {summary.pureCount}/{summary.total}
                 <span className="mx-1.5" aria-hidden="true">·</span>
-                Śr. odchylenie: ±{summary.avgAbsCents}¢
+                Śr. błąd: ±{summary.avgAbsCents}¢
+                {summary.missedCount > 0 && (
+                  <>
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    Pominięte: {summary.missedCount}
+                  </>
+                )}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => resetPractice()}
+                onClick={() => onUpdateSettings({ compactStaff: false })}
+                className="px-3 py-2 text-xs font-medium rounded-lg bg-[#1c2330] border border-[#293345] text-[#6b9be0] cursor-pointer"
+              >
+                Zobacz całe nuty
+              </button>
+              <button
+                type="button"
+                onClick={() => startSmoothRun(false)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#1c2330] border border-[#293345] text-[#f1f5f9] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -662,30 +871,69 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
             </div>
           </div>
 
-          {summary.problems.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-2 border-t border-[#293345]">
-              {summary.problems.map((p) => (
-                <div
-                  key={p.midi}
-                  className="flex items-center justify-between bg-[#0b0e14] border border-[#293345] rounded-lg px-3 py-2"
-                >
-                  <span>
-                    <strong className="font-mono text-[#f1f5f9]">{p.name}</strong>
-                    <span className="text-[#8fa0b5] ml-1.5">
-                      {p.string}·{p.finger}
-                    </span>
-                  </span>
-                  <span className="text-[#f0c04a] font-medium">
-                    {p.avgCents < 0 ? `↑ wyżej (${p.avgCents}¢)` : `↓ niżej (+${p.avgCents}¢)`}
-                  </span>
-                </div>
-              ))}
+          {summary.fingerAdvice.length > 0 && (
+            <div className="bg-[#0b0e14] border border-[#f0c04a]/40 rounded-lg p-3 space-y-1.5">
+              <h3 className="text-xs font-semibold text-[#f0c04a]">
+                Które palce poprawić ogólnie
+              </h3>
+              <ul className="space-y-1 text-xs text-[#cbd5e1]">
+                {summary.fingerAdvice.map((fa) => (
+                  <li key={fa.finger}>
+                    <strong className="text-[#f1f5f9]">{fa.finger}. palec</strong>:{' '}
+                    {fa.avgCents < 0 ? (
+                      <>
+                        śr. <span className="font-mono text-[#f0c04a]">{fa.avgCents}¢</span> ({fa.count}×) —{' '}
+                        <strong className="text-[#f0c04a]">↑ stawiaj wyżej</strong> (bliżej podstawka)
+                      </>
+                    ) : (
+                      <>
+                        śr. <span className="font-mono text-[#ff5e57]">+{fa.avgCents}¢</span> ({fa.count}×) —{' '}
+                        <strong className="text-[#ff5e57]">↓ cofaj niżej</strong> (bliżej prożka)
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
+          )}
+
+          {summary.problems.length > 0 ? (
+            <div className="space-y-2 pt-1 border-t border-[#293345]">
+              <h3 className="text-xs font-semibold text-[#f1f5f9]">
+                Szczegóły nut do poprawy (dotknij, aby posłuchać wzoru)
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                {summary.problems.map((p) => (
+                  <button
+                    key={`${p.midi}-${p.string}-${p.finger}`}
+                    type="button"
+                    onClick={() => playReferenceTone(midiToFreq(p.midi, settings.a4), 1.0, 0.22)}
+                    className="flex items-center justify-between bg-[#0b0e14] border border-[#293345] hover:border-[#6b9be0] rounded-lg px-3 py-2 text-left cursor-pointer transition"
+                  >
+                    <span>
+                      <strong className="font-mono text-[#f1f5f9]">{p.name}</strong>
+                      <span className="text-[#8fa0b5] ml-1.5">
+                        struna {p.string}, {p.finger === 0 ? 'pusta' : `${p.finger}. palec`}
+                      </span>
+                    </span>
+                    <span className={p.avgCents < 0 ? 'text-[#f0c04a] font-medium' : 'text-[#ff5e57] font-medium'}>
+                      {p.avgCents < 0 ? `↑ wyżej (${p.avgCents}¢)` : `↓ niżej (+${p.avgCents}¢)`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            summary.missedCount === 0 && (
+              <p className="text-sm text-[#a4e01a]">
+                Wszystkie nuty zagrane czysto — nie ma palców do poprawy!
+              </p>
+            )
           )}
         </div>
       )}
 
-      {/* Main 2-column stage: Live Finger Hints ALWAYS RIGHT BELOW THE STAFF */}
+      {/* Main 2-column stage: Live Finger Hints right below the staff */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch">
         <div className="lg:col-span-8 flex flex-col gap-3">
           <div className="bg-[#141923] border border-[#293345] rounded-xl p-4 sm:p-5 flex-1 flex flex-col gap-4">
@@ -737,10 +985,12 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                         : 'text-[#f1f5f9]'
                     }`}
                   >
-                    {hint.headline}
+                    {countInValue !== null ? `Przygotuj się… ${countInValue}` : hint.headline}
                   </div>
                   <p className="text-xs sm:text-sm text-[#cbd5e1] mt-0.5 leading-snug">
-                    {hint.detail}
+                    {countInValue !== null
+                      ? `Pierwsza nuta: ${formatNoteName(piece.notes[0].midi, settings.notation, preferFlats, true)}`
+                      : hint.detail}
                   </p>
                 </div>
               </div>
@@ -789,8 +1039,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                 )}
               </div>
 
-              {/* Hold-to-advance bar */}
-              {settings.validatorMode === 'wait' && !isFinished && (
+              {settings.validatorMode === 'wait' && !sessionActive && !isFinished && (
                 <div className="flex items-center gap-2.5 pt-0.5">
                   <span className="text-[11px] text-[#8fa0b5] whitespace-nowrap">
                     Postęp nuty
@@ -808,33 +1057,31 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
               )}
             </div>
 
-            {/* Live Microphone Level Meter (so violinist immediately sees if iPhone hears them!) */}
+            {/* Live Microphone Level Meter */}
             {micActive ? (
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-[#293345]">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <span className="text-[11px] text-[#8fa0b5] whitespace-nowrap">
-                    Sygnał mikr.
-                  </span>
-                  <div className="relative flex-1 h-2.5 bg-[#0b0e14] rounded-full overflow-hidden border border-[#293345]">
-                    <div
-                      className="h-full transition-all duration-75"
-                      style={{
-                        width: `${micPct}%`,
-                        backgroundColor: effectiveFreq ? '#a4e01a' : '#6b9be0',
-                      }}
-                    />
-                    <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-[#ff5e57]"
-                      style={{ left: `${gateMarkerPct}%` }}
-                      title="Próg wykrywania dźwięku"
-                    />
-                  </div>
-                  <span className="text-[11px] font-mono tabular-nums text-[#cbd5e1] whitespace-nowrap">
-                    {effectiveFreq
-                      ? `${formatNoteName(Math.round(69 + 12 * Math.log2(effectiveFreq / settings.a4)), settings.notation, preferFlats, true)} · ${Math.round(effectiveFreq)} Hz`
-                      : 'cisza'}
-                  </span>
+              <div className="flex items-center gap-2 pt-2 border-t border-[#293345]">
+                <span className="text-[11px] text-[#8fa0b5] whitespace-nowrap">
+                  Sygnał mikr.
+                </span>
+                <div className="relative flex-1 h-2.5 bg-[#0b0e14] rounded-full overflow-hidden border border-[#293345]">
+                  <div
+                    className="h-full transition-all duration-75"
+                    style={{
+                      width: `${micPct}%`,
+                      backgroundColor: effectiveFreq ? '#a4e01a' : '#6b9be0',
+                    }}
+                  />
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5 bg-[#ff5e57]"
+                    style={{ left: `${gateMarkerPct}%` }}
+                    title="Próg wykrywania dźwięku"
+                  />
                 </div>
+                <span className="text-[11px] font-mono tabular-nums text-[#cbd5e1] whitespace-nowrap">
+                  {effectiveFreq
+                    ? `${formatNoteName(Math.round(69 + 12 * Math.log2(effectiveFreq / settings.a4)), settings.notation, preferFlats, true)} · ${Math.round(effectiveFreq)} Hz`
+                    : 'cisza'}
+                </span>
               </div>
             ) : !simEnabled ? (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#293345]">
@@ -858,26 +1105,6 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                 </button>
               </div>
             ) : null}
-
-            {/* Tempo Mode Start/Stop Button when in Tempo Mode */}
-            {settings.validatorMode === 'tempo' && (
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={sessionActive ? stopTempoSession : startTempoSession}
-                  className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl transition cursor-pointer ${
-                    sessionActive ? 'bg-[#ff5e57] text-white' : 'bg-[#a4e01a] text-[#0d1f05]'
-                  }`}
-                >
-                  {sessionActive ? (
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                  )}
-                  {sessionActive ? 'Zatrzymaj walidację' : 'Start w tempie'}
-                </button>
-              </div>
-            )}
 
             {/* Simulator panel */}
             {simEnabled && (
@@ -957,7 +1184,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
             )}
           </div>
 
-          {/* Collapsible Options Drawer (keeps phone screen uncluttered!) */}
+          {/* Collapsible Options Drawer */}
           {showOptions && (
             <div className="bg-[#141923] border border-[#293345] rounded-xl p-4 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-center">
@@ -1001,7 +1228,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                 </div>
 
                 <div>
-                  <span className="block text-xs text-[#8fa0b5] mb-1">Czas trzymania</span>
+                  <span className="block text-xs text-[#8fa0b5] mb-1">Czas trzymania (krok po kroku)</span>
                   <div className="flex gap-1 p-0.5 bg-[#0b0e14] rounded-lg border border-[#293345]">
                     {([200, 350, 550] as const).map((ms) => (
                       <button
@@ -1027,7 +1254,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                   </div>
                   <input
                     type="range"
-                    min={40}
+                    min={35}
                     max={160}
                     value={bpm}
                     onChange={(e) => setBpm(Number(e.target.value))}
@@ -1042,7 +1269,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      stopTempoSession();
+                      stopContinuousLoop();
                       onUpdateSettings({ validatorMode: 'wait' });
                     }}
                     className={`px-2.5 py-1 rounded-md cursor-pointer ${
@@ -1065,6 +1292,16 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                     W tempie
                   </button>
                 </div>
+
+                <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useCountIn}
+                    onChange={(e) => setUseCountIn(e.target.checked)}
+                    className="accent-[#a4e01a]"
+                  />
+                  Odliczanie przed startem
+                </label>
 
                 <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
                   <input
@@ -1095,7 +1332,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                     }
                     className="accent-[#a4e01a]"
                   />
-                  Klik przy przejściu
+                  Metronom podczas gry
                 </label>
 
                 <button
