@@ -21,6 +21,9 @@ interface SheetMusicProps {
   notation: NotationSystem;
   lightStaff: boolean;
   compact?: boolean;
+  printMode?: boolean;
+  rangeStart?: number;
+  rangeEnd?: number;
   onSelectNote?: (index: number) => void;
 }
 
@@ -64,6 +67,9 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
   notation,
   lightStaff,
   compact = false,
+  printMode = false,
+  rangeStart,
+  rangeEnd,
   onSelectNote,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -71,6 +77,10 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
   const [containerWidth, setContainerWidth] = useState(920);
 
   useEffect(() => {
+    if (printMode) {
+      setContainerWidth(760);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
@@ -82,7 +92,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
     ro.observe(el);
     setContainerWidth(Math.max(320, Math.floor(el.clientWidth)));
     return () => ro.disconnect();
-  }, []);
+  }, [printMode]);
 
   // Build rows grouped neatly by measures
   const layout = useMemo(() => {
@@ -288,8 +298,25 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
     };
   }, [piece, containerWidth, compact, currentIndex]);
 
-  // Colors adapting cleanly to light parchment vs dark studio staff
-  const palette = lightStaff
+  // Colors adapting cleanly to print, light parchment, or dark studio staff
+  const palette = printMode
+    ? {
+        bg: '#ffffff',
+        border: 'transparent',
+        line: '#222222',
+        barline: '#000000',
+        ink: '#000000',
+        muted: '#333333',
+        activeBg: 'transparent',
+        activeStroke: '#000000',
+        pure: '#000000',
+        pureBg: 'transparent',
+        adjusted: '#000000',
+        off: '#000000',
+        fingerText: '#111111',
+        noteText: '#222222',
+      }
+    : lightStaff
     ? {
         bg: '#f4f6f9',
         border: '#cbd5e1',
@@ -325,17 +352,21 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
 
   // Gently scroll active note into view only in full multi-row score mode
   useEffect(() => {
-    if (!compact && activeNoteRef.current && !isFinished) {
+    if (!printMode && !compact && activeNoteRef.current && !isFinished) {
       activeNoteRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [currentIndex, isFinished, compact]);
+  }, [currentIndex, isFinished, compact, printMode]);
 
   const preferFlats = piece.keySharps < 0;
 
   return (
     <div
       ref={containerRef}
-      className="w-full rounded-xl border overflow-hidden transition-colors"
+      className={
+        printMode
+          ? 'w-full overflow-visible'
+          : 'w-full rounded-xl border overflow-hidden transition-colors'
+      }
       style={{ backgroundColor: palette.bg, borderColor: palette.border }}
     >
       <svg
@@ -517,9 +548,19 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
 
               {/* Notes */}
               {row.notes.map((pn) => {
-                const evalInfo = evaluations[pn.index];
-                const isActive = !isFinished && pn.index === currentIndex;
+                const evalInfo = printMode ? undefined : evaluations[pn.index];
+                const isActive = !printMode && !isFinished && pn.index === currentIndex;
                 const status = evalInfo?.status ?? 'pending';
+                const inPracticeRange =
+                  rangeStart !== undefined &&
+                  rangeEnd !== undefined &&
+                  pn.index >= rangeStart &&
+                  pn.index <= rangeEnd;
+                const outsideRange =
+                  !printMode &&
+                  rangeStart !== undefined &&
+                  rangeEnd !== undefined &&
+                  !inPracticeRange;
                 const ny = yForPos(rowTop, pn.diatonicPos);
                 const isHollow = pn.duration === 'whole' || pn.duration === 'half';
                 const hasStem = pn.duration !== 'whole';
@@ -556,17 +597,22 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                   <g
                     key={pn.index}
                     ref={isActive ? activeNoteRef : undefined}
-                    onClick={() => onSelectNote?.(pn.index)}
-                    className="cursor-pointer"
-                    role="button"
-                    tabIndex={0}
+                    onClick={printMode ? undefined : () => onSelectNote?.(pn.index)}
+                    className={printMode ? undefined : 'cursor-pointer'}
+                    style={outsideRange ? { opacity: 0.3 } : undefined}
+                    role={printMode ? undefined : 'button'}
+                    tabIndex={printMode ? undefined : 0}
                     aria-label={`Nuta ${pn.index + 1}: ${formatNoteName(pn.midi, notation, preferFlats, true)}, struna ${pn.stringName}, palec ${pn.finger}`}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectNote?.(pn.index);
-                      }
-                    }}
+                    onKeyDown={
+                      printMode
+                        ? undefined
+                        : (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectNote?.(pn.index);
+                            }
+                          }
+                    }
                   >
                     {/* Active target column highlight */}
                     {isActive && (

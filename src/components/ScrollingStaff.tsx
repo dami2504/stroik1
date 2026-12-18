@@ -24,6 +24,8 @@ interface ScrollingStaffProps {
   notation: NotationSystem;
   lightStaff: boolean;
   toleranceCents: number;
+  rangeStart?: number;
+  rangeEnd?: number;
   onSelectNote?: (index: number) => void;
 }
 
@@ -64,6 +66,8 @@ export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
   notation,
   lightStaff,
   toleranceCents,
+  rangeStart,
+  rangeEnd,
   onSelectNote,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -445,11 +449,17 @@ export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
                 else liveDotColor = palette.off;
               }
 
+              const outsideRange =
+                rangeStart !== undefined &&
+                rangeEnd !== undefined &&
+                (pn.index < rangeStart || pn.index > rangeEnd);
+
               return (
                 <g
                   key={pn.index}
                   onClick={() => onSelectNote?.(pn.index)}
                   className="cursor-pointer"
+                  style={outsideRange ? { opacity: 0.28 } : undefined}
                 >
                   {status === 'pure' && (
                     <rect

@@ -120,3 +120,49 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Printable sheet music layout (A4 / AirPrint) */
+#printable-score {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: auto !important;
+  }
+
+  #root header,
+  #root footer,
+  #root [role="status"],
+  .no-print {
+    display: none !important;
+  }
+
+  #root main {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  #printable-score {
+    display: block !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    width: 100% !important;
+  }
+
+  #printable-score svg {
+    width: 100% !important;
+    height: auto !important;
+  }
+}
