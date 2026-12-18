@@ -1,0 +1,6 @@
+{
+  "name": "Skrzypce Studio",
+  "description": "Stroik, metronom oraz interaktywny walidator gry na skrzypcach z nutami na pięciolinii i podpowiedziami ułożenia palców.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
