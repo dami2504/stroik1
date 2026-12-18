@@ -39,9 +39,11 @@ export function getAudioContext(): AudioContext {
  * Covers ~165 Hz to ~1400 Hz (full violin range G3..F6 with comfortable headroom).
  */
 export function detectPitchYin(buffer: Float32Array, sampleRate: number): number {
-  const windowSize = Math.min(2048, Math.floor(buffer.length / 2));
-  const tauMax = Math.min(windowSize - 2, Math.floor(sampleRate / 160));
+  const maxHalf = Math.floor(buffer.length / 2);
+  const tauMax = Math.min(maxHalf - 2, Math.floor(sampleRate / 165));
   const tauMin = Math.max(2, Math.floor(sampleRate / 1450));
+  const windowSize = Math.min(2048, buffer.length - tauMax - 2);
+  if (windowSize < 256 || tauMax <= tauMin) return -1;
 
   const diff = new Float32Array(tauMax + 1);
   for (let tau = 1; tau <= tauMax; tau++) {
@@ -61,7 +63,8 @@ export function detectPitchYin(buffer: Float32Array, sampleRate: number): number
     cmndf[tau] = runningSum > 0 ? (diff[tau] * tau) / runningSum : 1;
   }
 
-  const threshold = 0.13;
+  // Slightly looser threshold tuned for acoustic violin played 0.5-2m from phone mic
+  const threshold = 0.16;
   let bestTau = -1;
   for (let tau = tauMin; tau < tauMax; tau++) {
     if (cmndf[tau] < threshold) {
@@ -73,9 +76,9 @@ export function detectPitchYin(buffer: Float32Array, sampleRate: number): number
     }
   }
 
-  // Fallback global minimum if tone is slightly breathy/bow-noisy
+  // Fallback global minimum for soft bowed notes or heavy room acoustics
   if (bestTau === -1) {
-    let minVal = 0.28;
+    let minVal = 0.34;
     for (let tau = tauMin; tau < tauMax; tau++) {
       if (cmndf[tau] < minVal) {
         minVal = cmndf[tau];
@@ -100,8 +103,17 @@ export function detectPitchYin(buffer: Float32Array, sampleRate: number): number
   const refinedTau = bestTau + shift;
   if (refinedTau <= 0) return -1;
   const freq = sampleRate / refinedTau;
-  if (freq < 160 || freq > 1450) return -1;
+  if (freq < 165 || freq > 1450) return -1;
   return freq;
+}
+
+/**
+ * Maps user-friendly sensitivity slider (1..10) to RMS noise gate.
+ * 7 (default) ≈ 0.0028 — reliably picks up violin at arm's length on iPhone.
+ */
+export function sensitivityToRmsThreshold(sensitivity: number): number {
+  const clamped = Math.max(1, Math.min(10, sensitivity));
+  return 0.012 * Math.pow(0.76, clamped - 1);
 }
 
 export function computeRms(buffer: Float32Array): number {

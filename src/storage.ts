@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showFingerings: true,
   showNoteNames: true,
   lightStaff: true,
+  compactStaff: typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  micSensitivity: 7,
   playClickDuringPractice: false,
   validatorMode: 'wait',
 };

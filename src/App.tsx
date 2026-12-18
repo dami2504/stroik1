@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, MicOff } from 'lucide-react';
 import { BUILTIN_PIECES } from './music/library';
-import { computeRms, detectPitchYin, getAudioContext, setAudioSessionMode } from './audio/engine';
+import { computeRms, detectPitchYin, getAudioContext, sensitivityToRmsThreshold } from './audio/engine';
 import {
   loadCustomPieces,
   loadPracticeRecords,
@@ -48,6 +48,10 @@ export default function App() {
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [detectedFreq, setDetectedFreq] = useState<number | null>(null);
+  const [micLevel, setMicLevel] = useState(0); // 0..1 visual meter
+
+  const micSensitivityRef = useRef(settings.micSensitivity);
+  micSensitivityRef.current = settings.micSensitivity;
 
   const streamRef = useRef<MediaStream | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -81,7 +85,7 @@ export default function App() {
     }
     analyserRef.current = null;
     bufferRef.current = null;
-    setAudioSessionMode('auto');
+    setMicLevel(0);
   }, []);
 
   const pitchLoop = useCallback(() => {
@@ -90,20 +94,25 @@ export default function App() {
     const buf = bufferRef.current;
     analyser.getFloatTimeDomainData(buf);
     const rms = computeRms(buf);
+    const gate = sensitivityToRmsThreshold(micSensitivityRef.current);
 
-    if (rms > 0.008) {
+    // Smoothly scaled visual level meter (0..1)
+    const visualLevel = Math.min(1, Math.sqrt(rms / 0.08));
+    setMicLevel(visualLevel);
+
+    if (rms > gate) {
       const ctx = getAudioContext();
       const freq = detectPitchYin(buf, ctx.sampleRate);
       if (freq > 0) {
         const hist = medianHistRef.current;
         hist.push(freq);
-        if (hist.length > 5) hist.shift();
+        if (hist.length > 3) hist.shift();
         const sorted = [...hist].sort((a, b) => a - b);
         const median = sorted[sorted.length >> 1];
         silentFramesRef.current = 0;
         setDetectedFreq(median);
       }
-    } else if (++silentFramesRef.current > 20) {
+    } else if (++silentFramesRef.current > 18) {
       medianHistRef.current = [];
       setDetectedFreq(null);
     }
@@ -126,15 +135,23 @@ export default function App() {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        });
+      } catch {
+        // Fallback for iOS Safari versions rejecting specific constraints
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       const ctx = getAudioContext();
-      setAudioSessionMode('play-and-record');
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 4096;
@@ -200,14 +217,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0b0e14] text-[#f1f5f9] flex flex-col">
-      {/* Strict 3-zone Top Bar */}
+      {/* Strict 3-zone Top Bar — compact on iPhone */}
       <header className="sticky top-0 z-30 safe-top bg-[#0b0e14]/95 backdrop-blur border-b border-[#293345]">
-        <div className="max-w-[1240px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-[1240px] mx-auto px-3 sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <button
             type="button"
             onClick={() => setView('nauka')}
-            className="text-lg font-semibold tracking-tight text-[#f1f5f9] whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-base sm:text-lg font-semibold tracking-tight text-[#f1f5f9] whitespace-nowrap shrink-0 cursor-pointer"
           >
             Skrzypce Studio
           </button>
@@ -241,14 +258,15 @@ export default function App() {
             <button
               type="button"
               onClick={toggleMic}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap shrink-0 ${
                 micActive
                   ? 'bg-[#ff5e57] text-white hover:brightness-110'
                   : 'bg-[#a4e01a] text-[#0d1f05] hover:brightness-110'
               }`}
             >
-              {micActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              {micActive ? 'Wyłącz mikrofon' : 'Włącz mikrofon'}
+              {micActive ? <MicOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Mic className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+              <span className="hidden sm:inline">{micActive ? 'Wyłącz mikrofon' : 'Włącz mikrofon'}</span>
+              <span className="sm:hidden">{micActive ? 'Wyłącz' : 'Mikrofon'}</span>
             </button>
           </div>
         </div>
@@ -256,7 +274,7 @@ export default function App() {
         {/* Mobile single-row navigation strip */}
         <nav
           aria-label="Nawigacja mobilna"
-          className="md:hidden flex items-center justify-around border-t border-[#293345] px-2 h-11 text-xs font-medium"
+          className="md:hidden flex items-center justify-around border-t border-[#293345] px-1 h-9 text-xs font-medium"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = view === item.id;
@@ -265,7 +283,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`px-3 py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'text-[#f1f5f9] border-[#a4e01a]'
                     : 'text-[#8fa0b5] border-transparent'
@@ -279,7 +297,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1240px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className="flex-1 max-w-[1240px] w-full mx-auto px-3 sm:px-6 py-3 sm:py-7">
         {micError && (
           <div
             role="alert"
@@ -303,6 +321,7 @@ export default function App() {
             onSelectPiece={handleSelectPiece}
             detectedFreq={detectedFreq}
             micActive={micActive}
+            micLevel={micLevel}
             onToggleMic={toggleMic}
             settings={settings}
             onUpdateSettings={updateSettings}

@@ -20,6 +20,7 @@ interface SheetMusicProps {
   showNoteNames: boolean;
   notation: NotationSystem;
   lightStaff: boolean;
+  compact?: boolean;
   onSelectNote?: (index: number) => void;
 }
 
@@ -62,6 +63,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
   showNoteNames,
   notation,
   lightStaff,
+  compact = false,
   onSelectNote,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -95,6 +97,81 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
     const nextRowHeader = leftPad + clefWidth + keySigWidth + 14;
 
     const svgWidth = Math.max(340, containerWidth);
+
+    // Compact single-row sliding window mode (ideal for iPhone / phone screens)
+    if (compact) {
+      const safeIdx = Math.max(0, Math.min(currentIndex, piece.notes.length - 1));
+      const maxVisible = svgWidth < 430 ? 5 : svgWidth < 680 ? 7 : 10;
+      const beforeCount = 1;
+      let startIdx = Math.max(0, safeIdx - beforeCount);
+      let endIdx = Math.min(piece.notes.length, startIdx + maxVisible);
+      if (endIdx - startIdx < maxVisible) {
+        startIdx = Math.max(0, endIdx - maxVisible);
+      }
+
+      const headerEnd = leftPad + clefWidth + keySigWidth + 14;
+      const usableW = Math.max(180, svgWidth - rightPad - headerEnd);
+      const count = Math.max(1, endIdx - startIdx);
+      const stepX = usableW / count;
+      const placedNotes: PlacedNote[] = [];
+      const barlines: number[] = [];
+      const beatsPerBarCompact = (piece.timeSignature.num * 4) / piece.timeSignature.den;
+
+      // Track running beat count from start of piece to place accurate barlines
+      let beatsBefore = 0;
+      for (let i = 0; i < startIdx; i++) {
+        beatsBefore += DURATION_BEATS[piece.notes[i].duration];
+      }
+      let barBeat = beatsBefore % beatsPerBarCompact;
+
+      for (let i = startIdx; i < endIdx; i++) {
+        const note = piece.notes[i];
+        const diat = getDiatonicInfo(note.midi, piece.keySharps);
+        const fing = getViolinFingering(note.midi, note.string, note.finger);
+        const localIdx = i - startIdx;
+        const x = headerEnd + stepX * (localIdx + 0.5);
+        placedNotes.push({
+          index: i,
+          x,
+          diatonicPos: diat.diatonicPos,
+          displayAccidental: diat.displayAccidental,
+          duration: note.duration,
+          midi: note.midi,
+          finger: fing.finger,
+          stringName: fing.string,
+        });
+        barBeat += DURATION_BEATS[note.duration];
+        if (Math.abs(barBeat - beatsPerBarCompact) < 0.001 || barBeat > beatsPerBarCompact) {
+          if (i < endIdx - 1) {
+            barlines.push(headerEnd + stepX * (localIdx + 1));
+          } else {
+            barlines.push(svgWidth - rightPad);
+          }
+          barBeat = barBeat >= beatsPerBarCompact ? barBeat - beatsPerBarCompact : 0;
+        }
+      }
+      if (barlines.length === 0 || barlines[barlines.length - 1] < svgWidth - rightPad - 4) {
+        barlines.push(svgWidth - rightPad);
+      }
+
+      return {
+        rows: [
+          {
+            rowIndex: 0,
+            notes: placedNotes,
+            barlines,
+            isFirstRow: false,
+            isLastRow: endIdx >= piece.notes.length,
+          },
+        ],
+        svgWidth,
+        svgHeight: ROW_HEIGHT + 4,
+        leftPad,
+        rightPad,
+        clefWidth,
+        keySigWidth,
+      };
+    }
 
     // Group notes into measures
     const measures: Array<{ noteIndices: number[]; totalBeats: number }> = [];
@@ -209,7 +286,7 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
       clefWidth,
       keySigWidth,
     };
-  }, [piece, containerWidth]);
+  }, [piece, containerWidth, compact, currentIndex]);
 
   // Colors adapting cleanly to light parchment vs dark studio staff
   const palette = lightStaff
@@ -246,12 +323,12 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
         noteText: '#94a3b8',
       };
 
-  // Gently scroll active note into view for long pieces
+  // Gently scroll active note into view only in full multi-row score mode
   useEffect(() => {
-    if (activeNoteRef.current && !isFinished) {
+    if (!compact && activeNoteRef.current && !isFinished) {
       activeNoteRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [currentIndex, isFinished]);
+  }, [currentIndex, isFinished, compact]);
 
   const preferFlats = piece.keySharps < 0;
 

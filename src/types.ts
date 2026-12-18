@@ -68,6 +68,8 @@ export interface AppSettings {
   showFingerings: boolean;
   showNoteNames: boolean;
   lightStaff: boolean;
+  compactStaff: boolean;
+  micSensitivity: number; // 1 (low) to 10 (high)
   playClickDuringPractice: boolean;
   validatorMode: 'wait' | 'tempo';
 }
