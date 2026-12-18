@@ -8,7 +8,7 @@ export type DifficultyLevel = 'Początkujący' | 'Podstawowy' | 'Średni';
 
 export type NotationSystem = 'B' | 'H';
 
-export type AppView = 'nauka' | 'stroik' | 'metronom' | 'utwory';
+export type AppView = 'nauka' | 'pozycje' | 'stroik' | 'metronom' | 'utwory';
 
 export interface ViolinStringDef {
   name: ViolinStringName;

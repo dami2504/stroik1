@@ -7,6 +7,13 @@ import {
 } from '../music/theory';
 import { NotationSystem, ScoreNote, ViolinStringName } from '../types';
 
+export interface CompletedFingerMarker {
+  string: ViolinStringName;
+  semitones: number;
+  finger: 0 | 1 | 2 | 3 | 4;
+  label?: string;
+}
+
 interface ViolinFingerboardProps {
   targetNote: ScoreNote;
   detectedCents: number | null;
@@ -15,6 +22,8 @@ interface ViolinFingerboardProps {
   a4: number;
   notation: NotationSystem;
   keySharps: number;
+  hideTarget?: boolean;
+  completedMarkers?: CompletedFingerMarker[];
   onPlayFinger?: (midi: number, stringName: ViolinStringName, finger: 0 | 1 | 2 | 3 | 4) => void;
 }
 
@@ -38,6 +47,8 @@ export const ViolinFingerboard: React.FC<ViolinFingerboardProps> = ({
   a4,
   notation,
   keySharps,
+  hideTarget = false,
+  completedMarkers = [],
   onPlayFinger,
 }) => {
   const target = getViolinFingering(targetNote.midi, targetNote.string, targetNote.finger);
@@ -214,47 +225,79 @@ export const ViolinFingerboard: React.FC<ViolinFingerboardProps> = ({
             });
           })}
 
-          {/* Target note ring */}
-          {(() => {
-            const x = targetX + (targetStrIdx - 1.5) * 4 * (target.semitones / 7.5);
-            const label = formatNoteName(targetNote.midi, notation, preferFlats, false);
+          {/* Completed markers (e.g. already found strings in Find Note drill) */}
+          {completedMarkers.map((mk) => {
+            const sIdx = VIOLIN_STRINGS.findIndex((s) => s.name === mk.string);
+            if (sIdx < 0) return null;
+            const x = stringX(sIdx) + (sIdx - 1.5) * 4 * (mk.semitones / 7.5);
+            const y = mk.semitones === 0 ? nutY - 3 : yForSemiFloat(mk.semitones);
             return (
-              <g pointerEvents="none">
+              <g key={`done-${mk.string}-${mk.semitones}`} pointerEvents="none">
                 <circle
                   cx={x}
-                  cy={target.semitones === 0 ? nutY - 3 : targetY}
-                  r={15}
-                  fill={liveIsOk ? '#a4e01a' : '#1c2330'}
-                  stroke={liveIsOk ? '#a4e01a' : '#6b9be0'}
-                  strokeWidth={2.8}
+                  cy={y}
+                  r={12}
+                  fill="#a4e01a"
+                  stroke="#0b1905"
+                  strokeWidth={2}
                 />
                 <text
                   x={x}
-                  y={(target.semitones === 0 ? nutY - 3 : targetY) + 4.5}
-                  fontSize="13"
+                  y={y + 4}
+                  fontSize="11"
                   fontWeight="700"
-                  fill={liveIsOk ? '#0b1905' : '#f1f5f9'}
+                  fill="#0b1905"
                   textAnchor="middle"
                   style={{ fontFamily: 'var(--font-mono)' }}
                 >
-                  {target.finger}
-                </text>
-                <text
-                  x={boardX + boardW + 12}
-                  y={(target.semitones === 0 ? nutY - 3 : targetY) + 4}
-                  fontSize="12"
-                  fontWeight="600"
-                  fill={liveIsOk ? '#a4e01a' : '#6b9be0'}
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                >
-                  {label}
+                  {mk.finger}
                 </text>
               </g>
             );
-          })()}
+          })}
+
+          {/* Target note ring */}
+          {!hideTarget &&
+            (() => {
+              const x = targetX + (targetStrIdx - 1.5) * 4 * (target.semitones / 7.5);
+              const label = formatNoteName(targetNote.midi, notation, preferFlats, false);
+              return (
+                <g pointerEvents="none">
+                  <circle
+                    cx={x}
+                    cy={target.semitones === 0 ? nutY - 3 : targetY}
+                    r={15}
+                    fill={liveIsOk ? '#a4e01a' : '#1c2330'}
+                    stroke={liveIsOk ? '#a4e01a' : '#6b9be0'}
+                    strokeWidth={2.8}
+                  />
+                  <text
+                    x={x}
+                    y={(target.semitones === 0 ? nutY - 3 : targetY) + 4.5}
+                    fontSize="13"
+                    fontWeight="700"
+                    fill={liveIsOk ? '#0b1905' : '#f1f5f9'}
+                    textAnchor="middle"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    {target.finger}
+                  </text>
+                  <text
+                    x={boardX + boardW + 12}
+                    y={(target.semitones === 0 ? nutY - 3 : targetY) + 4}
+                    fontSize="12"
+                    fontWeight="600"
+                    fill={liveIsOk ? '#a4e01a' : '#6b9be0'}
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    {label}
+                  </text>
+                </g>
+              );
+            })()}
 
           {/* Live pitch indicator dot + correction arrow */}
-          {liveY !== null && !liveIsOk && (
+          {!hideTarget && liveY !== null && !liveIsOk && (
             <g pointerEvents="none">
               {(() => {
                 const x = targetX + (targetStrIdx - 1.5) * 4 * (target.semitones / 7.5);
@@ -299,10 +342,10 @@ export const ViolinFingerboard: React.FC<ViolinFingerboardProps> = ({
         <span>
           Struna <strong className="text-[#f1f5f9]">{target.string}</strong>
           <span className="mx-1.5" aria-hidden="true">·</span>
-          {target.finger === 0 ? 'pusta' : `${target.finger}. palec`}
+          {hideTarget ? 'ukryte palcowanie' : target.finger === 0 ? 'pusta' : `${target.finger}. palec`}
         </span>
         <span className="font-mono tabular-nums">
-          {midiToFreq(targetNote.midi, a4).toFixed(1)} Hz
+          {hideTarget ? '— Hz' : `${midiToFreq(targetNote.midi, a4).toFixed(1)} Hz`}
         </span>
       </div>
     </div>

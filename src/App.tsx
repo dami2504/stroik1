@@ -12,6 +12,7 @@ import {
 } from './storage';
 import { AppSettings, AppView, Piece, PracticeRecord } from './types';
 import { ValidatorView } from './components/ValidatorView';
+import { FindNoteView } from './components/FindNoteView';
 import { TunerView } from './components/TunerView';
 import { MetronomeView } from './components/MetronomeView';
 import { LibraryView } from './components/LibraryView';
@@ -20,6 +21,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 
 const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
   { id: 'nauka', label: 'Nauka' },
+  { id: 'pozycje', label: 'Dźwięki' },
   { id: 'utwory', label: 'Utwory' },
   { id: 'stroik', label: 'Stroik' },
   { id: 'metronom', label: 'Metronom' },
@@ -283,7 +285,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`px-3 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-2 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'text-[#f1f5f9] border-[#a4e01a]'
                     : 'text-[#8fa0b5] border-transparent'
@@ -327,6 +329,16 @@ export default function App() {
             onUpdateSettings={updateSettings}
             onSaveRecord={handleSaveRecord}
             practiceRecord={records[activePiece.id]}
+          />
+        )}
+
+        {view === 'pozycje' && (
+          <FindNoteView
+            detectedFreq={detectedFreq}
+            micActive={micActive}
+            micLevel={micLevel}
+            onToggleMic={toggleMic}
+            settings={settings}
           />
         )}
 

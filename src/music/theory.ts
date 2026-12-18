@@ -207,6 +207,105 @@ function fingerLabelFor(finger: 0 | 1 | 2 | 3 | 4, semitones: number): string {
   return '4. palec';
 }
 
+export interface FirstPositionOccurrence {
+  string: ViolinStringName;
+  midi: number;
+  semitones: number;
+  finger: 0 | 1 | 2 | 3 | 4;
+  fingerLabel: string;
+}
+
+/**
+ * Finds where a pitch class (0=C .. 11=B/H) exists on each violin string in 1st position (0..7 semitones).
+ */
+export function getFirstPositionOccurrencesForPitchClass(
+  pitchClass: number
+): Record<ViolinStringName, FirstPositionOccurrence | null> {
+  const pc = ((pitchClass % 12) + 12) % 12;
+  const result: Record<ViolinStringName, FirstPositionOccurrence | null> = {
+    G: null,
+    D: null,
+    A: null,
+    E: null,
+  };
+
+  for (const str of VIOLIN_STRINGS) {
+    for (let semi = 0; semi <= 7; semi++) {
+      const midi = str.midi + semi;
+      if (((midi % 12) + 12) % 12 === pc) {
+        const finger = semitonesToFinger(semi);
+        result[str.name] = {
+          string: str.name,
+          midi,
+          semitones: semi,
+          finger,
+          fingerLabel: fingerLabelFor(finger, semi),
+        };
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Finds on which violin strings an exact MIDI pitch exists in 1st position (0..7 semitones).
+ * Unisons (D4, A4, E5) appear on two adjacent strings (4th finger & open string).
+ */
+export function getFirstPositionOccurrencesForMidi(
+  midi: number
+): Record<ViolinStringName, FirstPositionOccurrence | null> {
+  const result: Record<ViolinStringName, FirstPositionOccurrence | null> = {
+    G: null,
+    D: null,
+    A: null,
+    E: null,
+  };
+
+  for (const str of VIOLIN_STRINGS) {
+    const semi = midi - str.midi;
+    if (semi >= 0 && semi <= 7) {
+      const finger = semitonesToFinger(semi);
+      result[str.name] = {
+        string: str.name,
+        midi,
+        semitones: semi,
+        finger,
+        fingerLabel: fingerLabelFor(finger, semi),
+      };
+    }
+  }
+  return result;
+}
+
+export function formatPitchClassName(
+  pitchClass: number,
+  notation: NotationSystem = 'B',
+  preferFlats = false
+): string {
+  return formatNoteName(60 + (((pitchClass % 12) + 12) % 12), notation, preferFlats, false);
+}
+
+export const NATURAL_PITCH_CLASSES = [0, 2, 4, 5, 7, 9, 11]; // C, D, E, F, G, A, H/B
+export const ALL_PITCH_CLASSES = [7, 2, 9, 4, 11, 0, 5, 6, 1, 8, 3, 10]; // circle-friendly order
+
+/**
+ * Returns sorted MIDI pitches playable in 1st position (G3=55 .. B5=83).
+ */
+export function getFirstPositionMidiPool(
+  accidentals: 'natural' | 'sharps' | 'flats'
+): number[] {
+  const allowed = accidentals === 'natural' ? new Set(NATURAL_PITCH_CLASSES) : null;
+  const pool: number[] = [];
+  for (let midi = 55; midi <= 83; midi++) {
+    const pc = ((midi % 12) + 12) % 12;
+    if (!allowed || allowed.has(pc)) {
+      pool.push(midi);
+    }
+  }
+  return pool;
+}
+
 export function getTempoName(bpm: number): string {
   if (bpm < 40) return 'Grave';
   if (bpm < 60) return 'Largo';
