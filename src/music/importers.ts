@@ -1,3 +1,4 @@
+import { strFromU8, unzipSync } from 'fflate';
 import { NoteDuration, ScoreNote } from '../types';
 import { FLAT_ORDER_STEPS, SHARP_ORDER_STEPS, getKeySharps } from './theory';
 
@@ -53,6 +54,40 @@ function clampToViolinRange(midi: number): { midi: number; clamped: boolean } {
     clamped = true;
   }
   return { midi: m, clamped };
+}
+
+/**
+ * Extracts the main MusicXML document string from a compressed .mxl (ZIP) archive.
+ */
+export function extractXmlFromMxl(buffer: ArrayBuffer): { xml?: string; error?: string } {
+  try {
+    const files = unzipSync(new Uint8Array(buffer));
+    const names = Object.keys(files);
+
+    // Check META-INF/container.xml for the canonical rootfile path
+    const containerKey = names.find((k) => k.toLowerCase() === 'meta-inf/container.xml');
+    if (containerKey) {
+      const containerText = strFromU8(files[containerKey]);
+      const match = containerText.match(/full-path\s*=\s*["']([^"']+)["']/i);
+      if (match?.[1] && files[match[1]]) {
+        return { xml: strFromU8(files[match[1]]) };
+      }
+    }
+
+    // Fallback: pick first non-META-INF .musicxml or .xml file
+    const xmlKey = names.find(
+      (k) =>
+        !k.toLowerCase().startsWith('meta-inf/') &&
+        (k.toLowerCase().endsWith('.musicxml') || k.toLowerCase().endsWith('.xml'))
+    );
+    if (xmlKey) {
+      return { xml: strFromU8(files[xmlKey]) };
+    }
+
+    return { error: 'W archiwum .mxl nie znaleziono pliku nutowego XML.' };
+  } catch {
+    return { error: 'Nie udało się rozpakować pliku .mxl (plik może być uszkodzony).' };
+  }
 }
 
 /**

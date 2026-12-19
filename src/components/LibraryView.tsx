@@ -17,7 +17,7 @@ import {
   parseCustomNotes,
 } from '../music/theory';
 import { ETUDE_TEMPLATES } from '../music/library';
-import { parseAbcNotation, parseMusicXml } from '../music/importers';
+import { extractXmlFromMxl, parseAbcNotation, parseMusicXml } from '../music/importers';
 import {
   DifficultyLevel,
   NotationSystem,
@@ -418,12 +418,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     setImportWarning(null);
     setImportedPiece(null);
     try {
-      const text = await file.text();
       const lower = file.name.toLowerCase();
-      const parsed =
-        lower.endsWith('.abc') || lower.endsWith('.txt')
-          ? parseAbcNotation(text)
-          : parseMusicXml(text);
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+
+      let parsed;
+      if (lower.endsWith('.mxl') || isZip) {
+        const extracted = extractXmlFromMxl(buffer);
+        if (extracted.error || !extracted.xml) {
+          setImportError(extracted.error ?? 'Nie udało się odczytać pliku .mxl.');
+          return;
+        }
+        parsed = parseMusicXml(extracted.xml);
+      } else {
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const trimmed = text.trimStart();
+        const looksLikeXml =
+          trimmed.startsWith('<') || lower.endsWith('.xml') || lower.endsWith('.musicxml');
+        parsed = looksLikeXml ? parseMusicXml(text) : parseAbcNotation(text);
+      }
+
       if (parsed.error || parsed.notes.length === 0) {
         setImportError(parsed.error ?? 'Nie znaleziono nut w pliku.');
         return;
@@ -916,7 +931,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   Importuj nuty z pliku MusicXML lub tekstu ABC
                 </h2>
                 <p className="text-xs text-[#8fa0b5] mt-1">
-                  Działa też offline i na GitHub Pages. Możesz wczytać plik <code className="font-mono text-[#6b9be0]">.xml</code> / <code className="font-mono text-[#6b9be0]">.musicxml</code> (np. z MuseScore lub IMSLP) albo wkleić zapis ABC (np. z thesession.org).
+                  Działa też offline i na GitHub Pages. Wybierz plik <code className="font-mono text-[#6b9be0]">.musicxml</code>, <code className="font-mono text-[#6b9be0]">.mxl</code>, <code className="font-mono text-[#6b9be0]">.xml</code> (np. z MuseScore lub IMSLP) albo <code className="font-mono text-[#6b9be0]">.abc</code>.
                 </p>
               </div>
 
@@ -951,7 +966,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".xml,.musicxml,.abc,.txt"
                     onChange={handleImportFile}
                     className="hidden"
                   />
@@ -961,7 +975,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     className="w-full h-[38px] inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#1c2330] border border-[#6b9be0]/60 text-[#6b9be0] hover:bg-[#242d3d] text-xs font-semibold cursor-pointer"
                   >
                     <FileUp className="w-4 h-4" />
-                    Wybierz plik .xml / .musicxml / .abc
+                    Wybierz plik .musicxml / .mxl / .xml / .abc
                   </button>
                 </div>
               </div>
