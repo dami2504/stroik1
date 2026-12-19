@@ -274,4 +274,118 @@ export const BUILTIN_PIECES: Piece[] = [
       n(69, 'half', 'A', 0),
     ],
   },
+  {
+    id: 'etude-string-crossings',
+    title: 'Etiuda 1: Przeskoki strun (G–D–A–E)',
+    composer: 'Etiuda ćwiczebna · I pozycja',
+    category: 'etiuda',
+    difficulty: 'Początkujący',
+    keySignature: 'G',
+    keySharps: 1,
+    timeSignature: { num: 4, den: 4 },
+    defaultBpm: 72,
+    description: 'Płynne zmiany płaszczyzny prawego łokcia między wszystkimi strunami przy równoczesnej kontroli 1. i 3. palca.',
+    tips: 'Przenoś łokieć ułamek sekundy przed zmianą struny — dźwięk będzie miękki bez skrzypienia.',
+    notes: [
+      n(55, 'quarter', 'G', 0), n(62, 'quarter', 'D', 0), n(57, 'quarter', 'G', 1), n(64, 'quarter', 'D', 1),
+      n(59, 'quarter', 'G', 2), n(66, 'quarter', 'D', 2), n(60, 'quarter', 'G', 3), n(67, 'quarter', 'D', 3),
+      n(62, 'quarter', 'D', 0), n(69, 'quarter', 'A', 0), n(64, 'quarter', 'D', 1), n(71, 'quarter', 'A', 1),
+      n(66, 'quarter', 'D', 2), n(73, 'quarter', 'A', 2), n(67, 'quarter', 'D', 3), n(74, 'quarter', 'A', 3),
+      n(69, 'quarter', 'A', 0), n(76, 'quarter', 'E', 0), n(74, 'quarter', 'A', 3), n(69, 'quarter', 'A', 0),
+      n(67, 'half', 'D', 3), n(55, 'half', 'G', 0),
+    ],
+  },
+  {
+    id: 'etude-finger-independence',
+    title: 'Etiuda 2: Niezależność palców 1–4',
+    composer: 'Etiuda ćwiczebna · D-dur',
+    category: 'etiuda',
+    difficulty: 'Podstawowy',
+    keySignature: 'D',
+    keySharps: 2,
+    timeSignature: { num: 4, den: 4 },
+    defaultBpm: 76,
+    description: 'Klasyczna wprawka wzmacniająca 3. i 4. palec na strunach D i A bez ściskania kciuka.',
+    tips: 'Zostawiaj niższe palce lekko na strunie podczas stawiania wyższego palca — ułatwi to czystą intonację 4. palca (A4 i E5).',
+    notes: [
+      n(62, 'quarter', 'D', 0), n(64, 'quarter', 'D', 1), n(66, 'quarter', 'D', 2), n(64, 'quarter', 'D', 1),
+      n(66, 'quarter', 'D', 2), n(67, 'quarter', 'D', 3), n(69, 'quarter', 'D', 4), n(67, 'quarter', 'D', 3),
+      n(69, 'quarter', 'D', 4), n(66, 'quarter', 'D', 2), n(67, 'quarter', 'D', 3), n(64, 'quarter', 'D', 1),
+      n(69, 'quarter', 'A', 0), n(71, 'quarter', 'A', 1), n(73, 'quarter', 'A', 2), n(71, 'quarter', 'A', 1),
+      n(73, 'quarter', 'A', 2), n(74, 'quarter', 'A', 3), n(76, 'quarter', 'A', 4), n(74, 'quarter', 'A', 3),
+      n(76, 'half', 'A', 4), n(74, 'quarter', 'A', 3), n(69, 'quarter', 'A', 0),
+    ],
+  },
+  {
+    id: 'etude-half-steps',
+    title: 'Etiuda 3: Niski i wysoki 2. palec',
+    composer: 'Etiuda ćwiczebna · C/A',
+    category: 'etiuda',
+    difficulty: 'Podstawowy',
+    keySignature: 'C',
+    keySharps: 0,
+    timeSignature: { num: 4, den: 4 },
+    defaultBpm: 68,
+    description: 'Bezpośrednie porównanie półtonu między 1–2 (C5/F4) oraz 2–3 (C♯5/F♯4) dla precyzyjnej intonacji.',
+    tips: 'Słuchaj wyraźnej różnicy między niskim a wysokim 2. palcem — przesuwaj go spokojnie i bez pośpiechu.',
+    notes: [
+      n(64, 'quarter', 'D', 1), n(65, 'quarter', 'D', 2), n(64, 'quarter', 'D', 1), n(66, 'quarter', 'D', 2),
+      n(67, 'quarter', 'D', 3), n(66, 'quarter', 'D', 2), n(65, 'quarter', 'D', 2), n(64, 'quarter', 'D', 1),
+      n(71, 'quarter', 'A', 1), n(72, 'quarter', 'A', 2), n(71, 'quarter', 'A', 1), n(73, 'quarter', 'A', 2),
+      n(74, 'quarter', 'A', 3), n(73, 'quarter', 'A', 2), n(72, 'quarter', 'A', 2), n(69, 'half', 'A', 0),
+    ],
+  },
 ];
+
+export interface EtudeTemplate {
+  id: string;
+  label: string;
+  title: string;
+  category: 'etiuda' | 'gama' | 'cwiczenie';
+  difficulty: 'Początkujący' | 'Podstawowy' | 'Średni';
+  keySignature: string;
+  timeSignature: string;
+  bpm: number;
+  notes: string;
+  tips: string;
+}
+
+export const ETUDE_TEMPLATES: EtudeTemplate[] = [
+  {
+    id: 'tpl-fingers-a',
+    label: 'Palce 1–4 na A',
+    title: 'Wprawka: palce 1–4 (struna A)',
+    category: 'etiuda',
+    difficulty: 'Początkujący',
+    keySignature: 'A',
+    timeSignature: '4/4',
+    bpm: 66,
+    notes: 'A4 B4 C#5 D5 E5 D5 C#5 B4 A4:h B4 D5 C#5 E5 A4:h',
+    tips: 'Utrzymuj okrągłe palce i sprawdzaj zgodność 4. palca (E5) z pustą struną E.',
+  },
+  {
+    id: 'tpl-arpeggio-g',
+    label: 'Trójdźwięk G-dur',
+    title: 'Etiuda: trójdźwięk G-dur',
+    category: 'etiuda',
+    difficulty: 'Początkujący',
+    keySignature: 'G',
+    timeSignature: '3/4',
+    bpm: 72,
+    notes: 'G3 B3 D4 G4 B4 D5 G5 D5 B4 G4 D4 B3 G3:h',
+    tips: 'Pamiętaj o niskim 2. palcu G5 na strunie E i czystej kwincie G3–D4.',
+  },
+  {
+    id: 'tpl-thirds-d',
+    label: 'Tercje D-dur',
+    title: 'Etiuda: tercje w D-dur',
+    category: 'etiuda',
+    difficulty: 'Podstawowy',
+    keySignature: 'D',
+    timeSignature: '4/4',
+    bpm: 76,
+    notes: 'D4 F#4 E4 G4 F#4 A4 G4 B4 A4 C#5 B4 D5 A4:h D4:h',
+    tips: 'Trzymaj równy dźwięk przy skokach o tercję — ćwicz najpierw wolno (65%).',
+  },
+];
+

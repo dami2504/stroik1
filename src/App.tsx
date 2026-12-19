@@ -3,28 +3,35 @@ import { Mic, MicOff } from 'lucide-react';
 import { BUILTIN_PIECES } from './music/library';
 import { computeRms, detectPitchYin, getAudioContext, sensitivityToRmsThreshold } from './audio/engine';
 import {
+  appendPracticeSession,
+  clearAllProgressHistory,
   loadCustomPieces,
+  loadFindNoteStats,
   loadPracticeRecords,
+  loadPracticeSessions,
   loadSettings,
+  recordFindNoteHit,
   saveCustomPieces,
   savePracticeRecord,
   saveSettings,
 } from './storage';
-import { AppSettings, AppView, Piece, PracticeRecord } from './types';
+import { AppSettings, AppView, FindNoteStats, Piece, PracticeRecord, PracticeSession, ViolinStringName } from './types';
 import { ValidatorView } from './components/ValidatorView';
 import { FindNoteView } from './components/FindNoteView';
+import { ProgressView } from './components/ProgressView';
 import { TunerView } from './components/TunerView';
 import { MetronomeView } from './components/MetronomeView';
 import { LibraryView } from './components/LibraryView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
+const NAV_ITEMS: Array<{ id: AppView; label: string; shortLabel?: string }> = [
   { id: 'nauka', label: 'Nauka' },
   { id: 'pozycje', label: 'Dźwięki' },
   { id: 'utwory', label: 'Utwory' },
+  { id: 'postepy', label: 'Postępy' },
   { id: 'stroik', label: 'Stroik' },
-  { id: 'metronom', label: 'Metronom' },
+  { id: 'metronom', label: 'Metronom', shortLabel: 'Metr.' },
 ];
 
 export default function App() {
@@ -33,6 +40,12 @@ export default function App() {
   const [customPieces, setCustomPieces] = useState<Piece[]>(() => loadCustomPieces());
   const [records, setRecords] = useState<Record<string, PracticeRecord>>(() =>
     loadPracticeRecords()
+  );
+  const [sessions, setSessions] = useState<PracticeSession[]>(() =>
+    loadPracticeSessions()
+  );
+  const [findStats, setFindStats] = useState<FindNoteStats>(() =>
+    loadFindNoteStats()
   );
 
   const allPieces = useMemo(
@@ -190,6 +203,24 @@ export default function App() {
     setRecords(savePracticeRecord(record));
   }, []);
 
+  const handleSaveSession = useCallback((session: PracticeSession) => {
+    setSessions(appendPracticeSession(session));
+  }, []);
+
+  const handleRecordFindHit = useCallback(
+    (stringName: ViolinStringName, absCents: number, completedWholeNote: boolean) => {
+      setFindStats(recordFindNoteHit(stringName, absCents, completedWholeNote));
+    },
+    []
+  );
+
+  const handleClearHistory = useCallback(() => {
+    const cleared = clearAllProgressHistory();
+    setRecords(cleared.records);
+    setSessions(cleared.sessions);
+    setFindStats(cleared.findStats);
+  }, []);
+
   const handleAddCustomPiece = useCallback((piece: Piece) => {
     setCustomPieces((prev) => {
       const next = [...prev, piece];
@@ -276,7 +307,7 @@ export default function App() {
         {/* Mobile single-row navigation strip */}
         <nav
           aria-label="Nawigacja mobilna"
-          className="md:hidden flex items-center justify-around border-t border-[#293345] px-1 h-9 text-xs font-medium"
+          className="md:hidden flex items-center justify-between overflow-x-auto border-t border-[#293345] px-1.5 h-9 text-[11px] font-medium gap-1"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = view === item.id;
@@ -285,13 +316,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`px-2 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-1.5 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'text-[#f1f5f9] border-[#a4e01a]'
                     : 'text-[#8fa0b5] border-transparent'
                 }`}
               >
-                {item.label}
+                {item.shortLabel ?? item.label}
               </button>
             );
           })}
@@ -328,6 +359,7 @@ export default function App() {
             settings={settings}
             onUpdateSettings={updateSettings}
             onSaveRecord={handleSaveRecord}
+            onSaveSession={handleSaveSession}
             practiceRecord={records[activePiece.id]}
           />
         )}
@@ -339,6 +371,7 @@ export default function App() {
             micLevel={micLevel}
             onToggleMic={toggleMic}
             settings={settings}
+            onRecordStringHit={handleRecordFindHit}
           />
         )}
 
@@ -351,6 +384,19 @@ export default function App() {
             onPracticePiece={handleSelectPiece}
             onAddCustomPiece={handleAddCustomPiece}
             onDeleteCustomPiece={handleDeleteCustomPiece}
+          />
+        )}
+
+        {view === 'postepy' && (
+          <ProgressView
+            sessions={sessions}
+            records={records}
+            findStats={findStats}
+            pieces={allPieces}
+            settings={settings}
+            onPracticePiece={handleSelectPiece}
+            onGoToFindNote={() => setView('pozycje')}
+            onClearHistory={handleClearHistory}
           />
         )}
 

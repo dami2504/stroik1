@@ -43,6 +43,7 @@ interface FindNoteViewProps {
   micLevel: number;
   onToggleMic: () => void;
   settings: AppSettings;
+  onRecordStringHit?: (stringName: ViolinStringName, absCents: number, completedWholeNote: boolean) => void;
 }
 
 const STRING_ORDER: ViolinStringName[] = ['G', 'D', 'A', 'E'];
@@ -156,6 +157,7 @@ export const FindNoteView: React.FC<FindNoteViewProps> = ({
   micLevel,
   onToggleMic,
   settings,
+  onRecordStringHit,
 }) => {
   const [drillMode, setDrillMode] = useState<DrillMode>('pitch-class');
   const [accidentalFilter, setAccidentalFilter] = useState<AccidentalFilter>('natural');
@@ -411,6 +413,7 @@ export const FindNoteView: React.FC<FindNoteViewProps> = ({
       setStringProgress(nextProg);
 
       const remaining = existingStrings.filter((s) => !nextProg[s].done);
+      onRecordStringHit?.(currentOcc.string, Math.abs(avgCents), remaining.length === 0);
       if (remaining.length === 0) {
         setAllDone(true);
         setSwitchNotice(null);
@@ -437,7 +440,7 @@ export const FindNoteView: React.FC<FindNoteViewProps> = ({
         }
       }
     },
-    [currentOcc, allDone, stringProgress, existingStrings, occurrences, autoNext, clearTimers, pickNextChallenge]
+    [currentOcc, allDone, stringProgress, existingStrings, occurrences, autoNext, clearTimers, pickNextChallenge, onRecordStringHit]
   );
 
   // Clear transition notice after 3.5s

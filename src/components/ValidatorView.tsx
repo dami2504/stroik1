@@ -37,9 +37,12 @@ import {
 } from '../audio/engine';
 import {
   AppSettings,
+  FingerBiasStat,
   NoteEvaluation,
   Piece,
   PracticeRecord,
+  PracticeSession,
+  ProblemNoteStat,
   ViolinStringName,
 } from '../types';
 import { SheetMusic } from './SheetMusic';
@@ -57,6 +60,7 @@ interface ValidatorViewProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onSaveRecord: (record: PracticeRecord) => void;
+  onSaveSession?: (session: PracticeSession) => void;
   practiceRecord?: PracticeRecord;
 }
 
@@ -80,6 +84,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   settings,
   onUpdateSettings,
   onSaveRecord,
+  onSaveSession,
   practiceRecord,
 }) => {
   const [bpm, setBpm] = useState(piece.defaultBpm);
@@ -268,6 +273,8 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       savedForRunRef.current = true;
       const pureCount = finalEvals.filter((e) => e.status === 'pure').length;
       const adjustedCount = finalEvals.filter((e) => e.status === 'adjusted').length;
+      const offCount = finalEvals.filter((e) => e.status === 'off').length;
+      const missedCount = finalEvals.filter((e) => e.status === 'missed').length;
       const accuracy = Math.round(((pureCount + adjustedCount * 0.65) / finalEvals.length) * 100);
       const validCents = finalEvals
         .map((e) => e.avgCents)
@@ -276,6 +283,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         validCents.length > 0
           ? Math.round(validCents.reduce((a, b) => a + Math.abs(b), 0) / validCents.length)
           : 0;
+      const nowIso = new Date().toISOString();
 
       onSaveRecord({
         pieceId: piece.id,
@@ -283,10 +291,77 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         lastAccuracy: accuracy,
         lastAvgCents: avgCents,
         attempts: 1,
-        lastPracticedAt: new Date().toISOString(),
+        lastPracticedAt: nowIso,
       });
+
+      if (onSaveSession) {
+        const fingerStats: Record<string, FingerBiasStat> = {};
+        const stringStats: Partial<Record<ViolinStringName, FingerBiasStat>> = {};
+        const problemMap = new Map<string, { midi: number; string: ViolinStringName; finger: number; sumCents: number; count: number }>();
+
+        finalEvals.forEach((ev, idx) => {
+          const note = piece.notes[idx];
+          if (!note || ev.avgCents === null) return;
+          const fing = getViolinFingering(note.midi, note.string, note.finger);
+          const fKey = String(fing.finger);
+          const prevF = fingerStats[fKey] ?? { sumCents: 0, sumAbsCents: 0, count: 0 };
+          fingerStats[fKey] = {
+            sumCents: prevF.sumCents + ev.avgCents,
+            sumAbsCents: prevF.sumAbsCents + Math.abs(ev.avgCents),
+            count: prevF.count + 1,
+          };
+          const prevS = stringStats[fing.string] ?? { sumCents: 0, sumAbsCents: 0, count: 0 };
+          stringStats[fing.string] = {
+            sumCents: prevS.sumCents + ev.avgCents,
+            sumAbsCents: prevS.sumAbsCents + Math.abs(ev.avgCents),
+            count: prevS.count + 1,
+          };
+          if (ev.status === 'adjusted' || ev.status === 'off') {
+            const pk = `${note.midi}-${fing.string}-${fing.finger}`;
+            const curP = problemMap.get(pk) ?? {
+              midi: note.midi,
+              string: fing.string,
+              finger: fing.finger,
+              sumCents: 0,
+              count: 0,
+            };
+            curP.sumCents += ev.avgCents;
+            curP.count += 1;
+            problemMap.set(pk, curP);
+          }
+        });
+
+        const problemNotes: ProblemNoteStat[] = Array.from(problemMap.values())
+          .map((p) => ({
+            midi: p.midi,
+            string: p.string,
+            finger: p.finger,
+            avgCents: Math.round(p.sumCents / p.count),
+            count: p.count,
+          }))
+          .sort((a, b) => Math.abs(b.avgCents) - Math.abs(a.avgCents))
+          .slice(0, 8);
+
+        onSaveSession({
+          id: `ses-${Date.now()}`,
+          timestamp: nowIso,
+          pieceId: piece.id,
+          pieceTitle: piece.title,
+          category: piece.category,
+          accuracy,
+          avgAbsCents: avgCents,
+          pureCount,
+          adjustedCount,
+          offCount,
+          missedCount,
+          totalNotes: finalEvals.length,
+          fingerStats,
+          stringStats,
+          problemNotes,
+        });
+      }
     },
-    [onSaveRecord, piece.id]
+    [onSaveRecord, onSaveSession, piece]
   );
 
   const advanceToNextNote = useCallback(

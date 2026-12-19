@@ -2,13 +2,13 @@ export type ViolinStringName = 'G' | 'D' | 'A' | 'E';
 
 export type NoteDuration = 'whole' | 'half' | 'quarter' | 'eighth';
 
-export type PieceCategory = 'gama' | 'cwiczenie' | 'utwor' | 'wlasny';
+export type PieceCategory = 'gama' | 'cwiczenie' | 'etiuda' | 'utwor' | 'wlasny';
 
 export type DifficultyLevel = 'Początkujący' | 'Podstawowy' | 'Średni';
 
 export type NotationSystem = 'B' | 'H';
 
-export type AppView = 'nauka' | 'pozycje' | 'stroik' | 'metronom' | 'utwory';
+export type AppView = 'nauka' | 'pozycje' | 'utwory' | 'postepy' | 'stroik' | 'metronom';
 
 export interface ViolinStringDef {
   name: ViolinStringName;
@@ -79,4 +79,43 @@ export interface ActivePitch {
   rms: number;
   midiFloat: number;
   centsFromTarget?: number;
+}
+
+export interface FingerBiasStat {
+  sumCents: number;
+  sumAbsCents: number;
+  count: number;
+}
+
+export interface ProblemNoteStat {
+  midi: number;
+  string: ViolinStringName;
+  finger: number;
+  avgCents: number;
+  count: number;
+}
+
+export interface PracticeSession {
+  id: string;
+  timestamp: string; // ISO date
+  pieceId: string;
+  pieceTitle: string;
+  category: PieceCategory;
+  accuracy: number;
+  avgAbsCents: number;
+  pureCount: number;
+  adjustedCount: number;
+  offCount: number;
+  missedCount: number;
+  totalNotes: number;
+  fingerStats: Record<string, FingerBiasStat>; // keys '0'..'4'
+  stringStats: Partial<Record<ViolinStringName, FingerBiasStat>>;
+  problemNotes: ProblemNoteStat[];
+}
+
+export interface FindNoteStats {
+  totalNotesCompleted: number;
+  totalStringsHit: number;
+  byString: Record<ViolinStringName, { count: number; sumAbsCents: number }>;
+  lastPracticedAt: string | null;
 }
