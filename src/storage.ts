@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   micSensitivity: 7,
   playClickDuringPractice: false,
   validatorMode: 'wait',
+  elasticTempo: true,
 };
 
 export function loadSettings(): AppSettings {

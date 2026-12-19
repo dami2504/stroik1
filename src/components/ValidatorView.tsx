@@ -16,6 +16,9 @@ import {
   Printer,
   Repeat,
   AudioLines,
+  Pause,
+  SkipBack,
+  SkipForward,
 } from 'lucide-react';
 import { useVoiceCommands, VoiceCommand } from '../hooks/useVoiceCommands';
 import {
@@ -94,6 +97,9 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   );
   const [isFinished, setIsFinished] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [isWaitingForNote, setIsWaitingForNote] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [isDemoPlaying, setIsDemoPlaying] = useState(false);
   const [countInValue, setCountInValue] = useState<number | null>(null);
   const [droneOn, setDroneOn] = useState(false);
@@ -167,6 +173,14 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
   rangeEndRef.current = rangeEnd;
   const loopEnabledRef = useRef(loopEnabled);
   loopEnabledRef.current = loopEnabled;
+  const isPausedRef = useRef(isPaused);
+  isPausedRef.current = isPaused;
+  const jumpTargetRef = useRef<{ idx: number; beat: number } | null>(null);
+
+  const flashSyncNotice = useCallback((msg: string) => {
+    setSyncNotice(msg);
+    window.setTimeout(() => setSyncNotice((cur) => (cur === msg ? null : cur)), 2400);
+  }, []);
 
   const stopContinuousLoop = useCallback(() => {
     if (tempoRafRef.current) {
@@ -174,7 +188,11 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       tempoRafRef.current = 0;
     }
     demoModeRef.current = false;
+    jumpTargetRef.current = null;
+    isPausedRef.current = false;
     setSessionActive(false);
+    setIsPaused(false);
+    setIsWaitingForNote(false);
     setIsDemoPlaying(false);
     setCountInValue(null);
     stopReferenceTone();
@@ -498,9 +516,32 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
     return () => window.clearInterval(id);
   }, [hint.state, settings.validatorMode, settings.holdMs, sessionActive, isFinished, isDemoPlaying, advanceToNextNote]);
 
-  // Smooth continuous scrolling engine (shared for Play-Along Validation, Practice Loops & Demo Playback!)
+  const findBarStartIndex = useCallback(
+    (fromIdx: number): number => {
+      const effStart = practiceEnabledRef.current
+        ? Math.max(0, Math.min(rangeStartRef.current, piece.notes.length - 1))
+        : 0;
+      const beatsPerBar = (piece.timeSignature.num * 4) / piece.timeSignature.den;
+      const curBeat = noteTimeline.notes[Math.max(0, Math.min(fromIdx, piece.notes.length - 1))]?.start ?? 0;
+      let targetBarBeat = Math.floor(curBeat / beatsPerBar) * beatsPerBar;
+      // If already near the start of the current bar, step back to the previous bar
+      if (curBeat - targetBarBeat < 0.2 && targetBarBeat >= beatsPerBar) {
+        targetBarBeat -= beatsPerBar;
+      }
+      targetBarBeat = Math.max(noteTimeline.notes[effStart]?.start ?? 0, targetBarBeat);
+      for (let i = effStart; i < piece.notes.length; i++) {
+        if (noteTimeline.notes[i].start >= targetBarBeat - 0.05) {
+          return i;
+        }
+      }
+      return effStart;
+    },
+    [piece.notes.length, piece.timeSignature, noteTimeline.notes]
+  );
+
+  // Smooth continuous scrolling engine with optional Elastic Tempo & Smart Re-Sync!
   const startSmoothRun = useCallback(
-    (isDemo: boolean) => {
+    (isDemo: boolean, startFromIndex?: number) => {
       stopContinuousLoop();
       const effStart =
         !isDemo && practiceEnabledRef.current
@@ -511,33 +552,67 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
           ? Math.max(effStart, Math.min(rangeEndRef.current, piece.notes.length - 1))
           : piece.notes.length - 1;
 
-      const freshEvals = createInitialEvaluations(piece.notes.length).map((ev, i) => ({
-        ...ev,
-        status: (i === effStart ? 'active' : 'pending') as NoteEvaluation['status'],
-      }));
+      const clampedStart =
+        !isDemo && startFromIndex !== undefined
+          ? Math.max(effStart, Math.min(startFromIndex, effEnd))
+          : effStart;
+      const resumingMidPiece = clampedStart > effStart;
+
+      const baseEvals = resumingMidPiece
+        ? evaluationsRef.current
+        : createInitialEvaluations(piece.notes.length);
+      const freshEvals = baseEvals.map((ev, i) => {
+        if (i >= clampedStart) {
+          return {
+            status: (i === clampedStart ? 'active' : 'pending') as NoteEvaluation['status'],
+            avgCents: null,
+            lastCents: null,
+            attempts: 0,
+          };
+        }
+        return ev;
+      });
       setEvaluations(freshEvals);
       evaluationsRef.current = freshEvals;
       setIsFinished(false);
       savedForRunRef.current = false;
-      setCurrentIndex(effStart);
-      currentIndexRef.current = effStart;
+      setCurrentIndex(clampedStart);
+      currentIndexRef.current = clampedStart;
+      setIsPaused(false);
+      isPausedRef.current = false;
+      setIsWaitingForNote(false);
 
       const ctx = getAudioContext();
       const beatsPerBar = (piece.timeSignature.num * 4) / piece.timeSignature.den;
       const rangeStartBeat = noteTimeline.notes[effStart]?.start ?? 0;
+      const initialNoteBeat = noteTimeline.notes[clampedStart]?.start ?? rangeStartBeat;
       const rangeEndBeat = noteTimeline.notes[effEnd]?.end ?? noteTimeline.totalBeats;
-      let runStartBeat = !isDemo && useCountIn ? rangeStartBeat - beatsPerBar : rangeStartBeat;
-      let startTime = performance.now();
-      playheadBeatRef.current = runStartBeat;
+      const countInBeats = !isDemo && useCountIn ? Math.min(beatsPerBar, resumingMidPiece ? 2 : beatsPerBar) : 0;
+      let runStartTargetBeat = initialNoteBeat;
+      let beatPos = runStartTargetBeat - countInBeats;
+      let lastFrameTime = performance.now();
+      playheadBeatRef.current = beatPos;
 
       demoModeRef.current = isDemo;
       if (isDemo) setIsDemoPlaying(true);
       else setSessionActive(true);
 
-      let lastClickBeat = Math.floor(runStartBeat) - 1;
+      let lastClickBeat = Math.floor(beatPos) - 1;
       let activeIdx = -1;
       let perNoteSamples: number[] = [];
       let lastCountShown: number | null = null;
+      let waitingLocal = false;
+      let wrongHoldMs = 0;
+      let earlyNextMs = 0;
+      let candidateIdx: number | null = null;
+      let candidateHoldMs = 0;
+
+      const setWaitingState = (next: boolean) => {
+        if (waitingLocal !== next) {
+          waitingLocal = next;
+          setIsWaitingForNote(next);
+        }
+      };
 
       const finalizeNoteAt = (idx: number) => {
         if (idx < 0 || idx >= piece.notes.length) return;
@@ -562,15 +637,197 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
       };
 
       const frame = (now: number) => {
-        const elapsedSec = (now - startTime) / 1000;
-        const beatPos = runStartBeat + elapsedSec * (bpmRef.current / 60);
+        const dtSec = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
+        lastFrameTime = now;
+
+        // Handle instant "Takt wstecz" jump during an active run
+        if (jumpTargetRef.current) {
+          const jt = jumpTargetRef.current;
+          jumpTargetRef.current = null;
+          runStartTargetBeat = Math.min(runStartTargetBeat, jt.beat);
+          beatPos = jt.beat;
+          playheadBeatRef.current = beatPos;
+          lastClickBeat = Math.floor(beatPos) - 1;
+          activeIdx = jt.idx;
+          perNoteSamples = [];
+          wrongHoldMs = 0;
+          earlyNextMs = 0;
+          candidateIdx = null;
+          candidateHoldMs = 0;
+          setWaitingState(false);
+          currentIndexRef.current = jt.idx;
+          setCurrentIndex(jt.idx);
+          const cleared = evaluationsRef.current.map((ev, i) =>
+            i >= jt.idx && i <= effEnd
+              ? {
+                  status: (i === jt.idx ? 'active' : 'pending') as NoteEvaluation['status'],
+                  avgCents: null,
+                  lastCents: null,
+                  attempts: 0,
+                }
+              : ev
+          );
+          evaluationsRef.current = cleared;
+          setEvaluations(cleared);
+          tempoRafRef.current = requestAnimationFrame(frame);
+          return;
+        }
+
+        if (isPausedRef.current) {
+          tempoRafRef.current = requestAnimationFrame(frame);
+          return;
+        }
+
+        const elasticOn = !isDemo && settingsRef.current.elasticTempo;
+        const inPlayRegion = beatPos >= runStartTargetBeat && beatPos < rangeEndBeat;
+        let advanceBeat = true;
+
+        // Gather live pitch before deciding whether to pause / advance / re-sync
+        if (!isDemo && inPlayRegion && activeIdx >= effStart && activeIdx <= effEnd) {
+          const curNote = piece.notes[activeIdx];
+          const curTimeline = noteTimeline.notes[activeIdx];
+          const targetFreq = midiToFreq(curNote.midi, settingsRef.current.a4);
+          const freq =
+            simEnabledRef.current && simHoldingRef.current
+              ? targetFreq * Math.pow(2, simCentsRef.current / 1200)
+              : detectedFreqRef.current;
+
+          const curCents = freq && freq > 0 ? 1200 * Math.log2(freq / targetFreq) : null;
+          const matchingCurrent = curCents !== null && Math.abs(curCents) <= 65;
+
+          if (curCents !== null && Math.abs(curCents) <= 220) {
+            perNoteSamples.push(curCents);
+          }
+
+          if (elasticOn) {
+            if (matchingCurrent) {
+              wrongHoldMs = 0;
+              earlyNextMs = 0;
+              candidateIdx = null;
+              candidateHoldMs = 0;
+              if (waitingLocal) {
+                setWaitingState(false);
+              }
+            } else {
+              // If player plays the NEXT note early after holding at least 45% of the current note, follow them!
+              const nextIdx = activeIdx + 1;
+              if (
+                freq &&
+                freq > 0 &&
+                nextIdx <= effEnd &&
+                piece.notes[nextIdx].midi !== curNote.midi &&
+                (beatPos >= curTimeline.start + curTimeline.beats * 0.45 || waitingLocal)
+              ) {
+                const nextFreq = midiToFreq(piece.notes[nextIdx].midi, settingsRef.current.a4);
+                const nextCents = 1200 * Math.log2(freq / nextFreq);
+                if (Math.abs(nextCents) <= 42) {
+                  earlyNextMs += dtSec * 1000;
+                } else {
+                  earlyNextMs = 0;
+                }
+              } else {
+                earlyNextMs = 0;
+              }
+
+              if (earlyNextMs >= 100) {
+                finalizeNoteAt(activeIdx);
+                activeIdx = nextIdx;
+                beatPos = noteTimeline.notes[nextIdx].start;
+                perNoteSamples = [];
+                wrongHoldMs = 0;
+                earlyNextMs = 0;
+                candidateIdx = null;
+                candidateHoldMs = 0;
+                setWaitingState(false);
+                currentIndexRef.current = nextIdx;
+                setCurrentIndex(nextIdx);
+                advanceBeat = false;
+              } else {
+                // Track sustained wrong note for smart re-sync
+                if (freq && freq > 0 && !matchingCurrent) {
+                  wrongHoldMs += dtSec * 1000;
+                } else if (!waitingLocal) {
+                  wrongHoldMs = Math.max(0, wrongHoldMs - dtSec * 500);
+                }
+
+                // Auto-wait smoothly right at the end of a note if it hasn't been played yet
+                const hasValidSample = perNoteSamples.some((c) => Math.abs(c) <= 65);
+                if (!hasValidSample && beatPos >= curTimeline.end - 0.05) {
+                  beatPos = curTimeline.end - 0.05;
+                  advanceBeat = false;
+                  setWaitingState(true);
+                }
+
+                // Smart catch-up / re-sync if lost (waiting or playing a different note stably)
+                if (freq && freq > 0 && (waitingLocal || wrongHoldMs > 450)) {
+                  const candidates = [
+                    activeIdx + 1,
+                    activeIdx + 2,
+                    activeIdx + 3,
+                    activeIdx - 1,
+                    activeIdx - 2,
+                  ].filter(
+                    (ci) =>
+                      ci >= effStart &&
+                      ci <= effEnd &&
+                      ci !== activeIdx &&
+                      piece.notes[ci].midi !== curNote.midi
+                  );
+                  let matchedCand: number | null = null;
+                  for (const ci of candidates) {
+                    const cf = midiToFreq(piece.notes[ci].midi, settingsRef.current.a4);
+                    const cc = 1200 * Math.log2(freq / cf);
+                    if (Math.abs(cc) <= 35) {
+                      matchedCand = ci;
+                      break;
+                    }
+                  }
+                  if (matchedCand !== null) {
+                    if (candidateIdx === matchedCand) {
+                      candidateHoldMs += dtSec * 1000;
+                    } else {
+                      candidateIdx = matchedCand;
+                      candidateHoldMs = 0;
+                    }
+                    if (candidateHoldMs >= 260) {
+                      if (waitingLocal) finalizeNoteAt(activeIdx);
+                      activeIdx = matchedCand;
+                      beatPos = noteTimeline.notes[matchedCand].start;
+                      perNoteSamples = [];
+                      wrongHoldMs = 0;
+                      candidateIdx = null;
+                      candidateHoldMs = 0;
+                      setWaitingState(false);
+                      currentIndexRef.current = matchedCand;
+                      setCurrentIndex(matchedCand);
+                      const updated = evaluationsRef.current.map((ev, i) =>
+                        i === matchedCand ? { ...ev, status: 'active' as NoteEvaluation['status'] } : ev
+                      );
+                      evaluationsRef.current = updated;
+                      setEvaluations(updated);
+                      flashSyncNotice(`↺ Dostrojono do nuty ${matchedCand + 1}`);
+                      advanceBeat = false;
+                    }
+                  } else {
+                    candidateIdx = null;
+                    candidateHoldMs = 0;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (advanceBeat) {
+          beatPos += dtSec * (bpmRef.current / 60);
+        }
         playheadBeatRef.current = beatPos;
 
-        // Metronome click on every integer beat (including count-in!)
+        // Metronome click on every integer beat (only while advancing!)
         const intBeat = Math.floor(beatPos);
-        if (intBeat > lastClickBeat && beatPos < rangeEndBeat) {
+        if (advanceBeat && !waitingLocal && intBeat > lastClickBeat && beatPos < rangeEndBeat) {
           lastClickBeat = intBeat;
-          const isCountIn = intBeat < rangeStartBeat;
+          const isCountIn = intBeat < runStartTargetBeat;
           if (isCountIn || (!isDemo && settingsRef.current.playClickDuringPractice)) {
             const isDownbeat = ((intBeat % beatsPerBar) + beatsPerBar) % beatsPerBar === 0;
             scheduleMetronomeClick(ctx.currentTime + 0.005, isDownbeat ? 2 : 0);
@@ -578,8 +835,8 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         }
 
         // Count-in indicator (4, 3, 2, 1)
-        if (beatPos < rangeStartBeat) {
-          const val = Math.ceil(rangeStartBeat - beatPos);
+        if (beatPos < runStartTargetBeat) {
+          const val = Math.ceil(runStartTargetBeat - beatPos);
           if (val !== lastCountShown) {
             lastCountShown = val;
             setCountInValue(val);
@@ -590,7 +847,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         }
 
         // Find active note under the playhead
-        if (beatPos >= rangeStartBeat && beatPos < rangeEndBeat) {
+        if (beatPos >= runStartTargetBeat && beatPos < rangeEndBeat) {
           let foundIdx = effEnd;
           for (let i = effStart; i <= effEnd; i++) {
             const nt = noteTimeline.notes[i];
@@ -601,11 +858,14 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
           }
 
           if (foundIdx !== activeIdx) {
-            if (!isDemo && activeIdx >= effStart) {
+            if (!isDemo && activeIdx >= effStart && activeIdx < foundIdx) {
               finalizeNoteAt(activeIdx);
             }
             activeIdx = foundIdx;
             perNoteSamples = [];
+            wrongHoldMs = 0;
+            earlyNextMs = 0;
+            setWaitingState(false);
             currentIndexRef.current = foundIdx;
             setCurrentIndex(foundIdx);
 
@@ -619,21 +879,6 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
               );
             }
           }
-
-          if (!isDemo && activeIdx >= effStart) {
-            const note = piece.notes[activeIdx];
-            const targetFreq = midiToFreq(note.midi, settingsRef.current.a4);
-            const freq =
-              simEnabledRef.current && simHoldingRef.current
-                ? targetFreq * Math.pow(2, simCentsRef.current / 1200)
-                : detectedFreqRef.current;
-            if (freq && freq > 0) {
-              const c = 1200 * Math.log2(freq / targetFreq);
-              if (Math.abs(c) <= 220) {
-                perNoteSamples.push(c);
-              }
-            }
-          }
         }
 
         // End of piece or Practice loop range
@@ -643,12 +888,14 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
           }
 
           if (!isDemo && practiceEnabledRef.current && loopEnabledRef.current) {
-            // Smoothly loop back with 1-bar breathing room / count-in!
-            runStartBeat = rangeStartBeat - (useCountIn ? Math.min(beatsPerBar, 2) : 0);
-            startTime = now;
-            lastClickBeat = Math.floor(runStartBeat) - 1;
+            runStartTargetBeat = rangeStartBeat;
+            beatPos = rangeStartBeat - (useCountIn ? Math.min(beatsPerBar, 2) : 0);
+            lastClickBeat = Math.floor(beatPos) - 1;
             activeIdx = -1;
             perNoteSamples = [];
+            wrongHoldMs = 0;
+            earlyNextMs = 0;
+            setWaitingState(false);
             setCurrentIndex(effStart);
             currentIndexRef.current = effStart;
             const cleared = evaluationsRef.current.map((ev, i) =>
@@ -664,6 +911,8 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
           playheadBeatRef.current = noteTimeline.notes[effEnd]?.start ?? noteTimeline.totalBeats - 0.5;
           setSessionActive(false);
+          setIsPaused(false);
+          setIsWaitingForNote(false);
           setIsDemoPlaying(false);
           setCountInValue(null);
           demoModeRef.current = false;
@@ -680,8 +929,52 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
       tempoRafRef.current = requestAnimationFrame(frame);
     },
-    [piece, noteTimeline, useCountIn, stopContinuousLoop, finalizePractice]
+    [piece, noteTimeline, useCountIn, stopContinuousLoop, finalizePractice, flashSyncNotice]
   );
+
+  const handleJumpBarBack = useCallback(() => {
+    const targetIdx = findBarStartIndex(currentIndexRef.current);
+    const targetBeat = noteTimeline.notes[targetIdx]?.start ?? 0;
+    if (sessionActiveRef.current) {
+      jumpTargetRef.current = { idx: targetIdx, beat: targetBeat };
+      flashSyncNotice(`↺ Cofnięto do nuty ${targetIdx + 1}`);
+    } else {
+      setIsFinished(false);
+      setCurrentIndex(targetIdx);
+      playheadBeatRef.current = targetBeat;
+      setEvaluations((prev) =>
+        prev.map((ev, i) =>
+          i === targetIdx
+            ? { ...ev, status: 'active' }
+            : ev.status === 'active'
+            ? { ...ev, status: 'pending' }
+            : ev
+        )
+      );
+      flashSyncNotice(`↺ Takt od nuty ${targetIdx + 1}`);
+    }
+  }, [findBarStartIndex, noteTimeline.notes, flashSyncNotice]);
+
+  const handleSkipNote = useCallback(() => {
+    const effEnd = practiceEnabledRef.current
+      ? Math.max(rangeStartRef.current, Math.min(rangeEndRef.current, piece.notes.length - 1))
+      : piece.notes.length - 1;
+    const nextIdx = Math.min(effEnd, currentIndexRef.current + 1);
+    if (nextIdx === currentIndexRef.current) return;
+    holdStartRef.current = null;
+    noteCentsSamplesRef.current = [];
+    hadBadAttemptRef.current = false;
+    setHoldProgress(0);
+    setCurrentIndex(nextIdx);
+    playheadBeatRef.current = noteTimeline.notes[nextIdx]?.start ?? 0;
+    setEvaluations((prev) =>
+      prev.map((ev, i) => {
+        if (i === nextIdx) return { ...ev, status: 'active' };
+        if (i === currentIndexRef.current && ev.status === 'active') return { ...ev, status: 'pending' };
+        return ev;
+      })
+    );
+  }, [piece.notes.length, noteTimeline.notes]);
 
   // Voice commands handler ("reset" / "od nowa" / "jeszcze raz" / "start" / "stop")
   const sessionActiveRef = useRef(sessionActive);
@@ -1121,6 +1414,7 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
           notation={settings.notation}
           lightStaff={settings.lightStaff}
           toleranceCents={settings.toleranceCents}
+          isWaiting={isPaused || isWaitingForNote}
           rangeStart={practiceEnabled ? rangeStart : undefined}
           rangeEnd={practiceEnabled ? rangeEnd : undefined}
           onSelectNote={handleSelectNote}
@@ -1146,95 +1440,201 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
 
       {/* Mode & Action Strip directly under the staff */}
       {!isFinished && (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#141923] border border-[#293345] rounded-xl px-3 py-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-0.5 p-0.5 bg-[#0b0e14] rounded-lg border border-[#293345]">
-              <button
-                type="button"
-                onClick={() => {
-                  stopContinuousLoop();
-                  onUpdateSettings({ validatorMode: 'wait' });
-                }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                  settings.validatorMode === 'wait' && !sessionActive
-                    ? 'bg-[#a4e01a] text-[#0d1f05] font-semibold'
-                    : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
-                }`}
-              >
-                Krok po kroku
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateSettings({ validatorMode: 'tempo' })}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                  settings.validatorMode === 'tempo' || sessionActive
-                    ? 'bg-[#6b9be0] text-[#06142b] font-semibold'
-                    : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
-                }`}
-              >
-                W tempie
-              </button>
-            </div>
-
-            {settings.validatorMode === 'tempo' || sessionActive ? (
-              <>
+        <div className="bg-[#141923] border border-[#293345] rounded-xl px-3 py-2 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 p-0.5 bg-[#0b0e14] rounded-lg border border-[#293345]">
                 <button
                   type="button"
-                  onClick={() =>
-                    sessionActive ? stopContinuousLoop() : startSmoothRun(false)
-                  }
-                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap ${
-                    sessionActive
-                      ? 'bg-[#ff5e57] text-white hover:brightness-110'
-                      : 'bg-[#a4e01a] text-[#0d1f05] hover:brightness-110'
+                  onClick={() => {
+                    stopContinuousLoop();
+                    onUpdateSettings({ validatorMode: 'wait' });
+                  }}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                    settings.validatorMode === 'wait' && !sessionActive
+                      ? 'bg-[#a4e01a] text-[#0d1f05] font-semibold'
+                      : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
                   }`}
                 >
-                  {sessionActive ? (
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                  )}
-                  {sessionActive ? 'Zatrzymaj' : 'Start'}
+                  Krok po kroku
                 </button>
-                <label className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ validatorMode: 'tempo' })}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                    settings.validatorMode === 'tempo' || sessionActive
+                      ? 'bg-[#6b9be0] text-[#06142b] font-semibold'
+                      : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
+                  }`}
+                >
+                  W tempie
+                </button>
+              </div>
+
+              {settings.validatorMode === 'tempo' || sessionActive ? (
+                sessionActive ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPaused((p) => {
+                          const next = !p;
+                          isPausedRef.current = next;
+                          return next;
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap ${
+                        isPaused
+                          ? 'bg-[#a4e01a] text-[#0d1f05]'
+                          : 'bg-[#1c2330] border border-[#293345] text-[#f1f5f9]'
+                      }`}
+                    >
+                      {isPaused ? (
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                      ) : (
+                        <Pause className="w-3.5 h-3.5" />
+                      )}
+                      {isPaused ? 'Wznów' : 'Pauza'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleJumpBarBack}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
+                      title="Wróć na początek taktu"
+                    >
+                      <SkipBack className="w-3.5 h-3.5" />
+                      Takt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopContinuousLoop}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#ff5e57] text-white cursor-pointer whitespace-nowrap"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      Stop
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        startSmoothRun(
+                          false,
+                          currentIndex > (practiceEnabled ? rangeStart : 0) ? currentIndex : undefined
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg bg-[#a4e01a] text-[#0d1f05] hover:brightness-110 transition cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {currentIndex > (practiceEnabled ? rangeStart : 0)
+                        ? `Start od ${currentIndex + 1}`
+                        : 'Start'}
+                    </button>
+                    {currentIndex > (practiceEnabled ? rangeStart : 0) && (
+                      <button
+                        type="button"
+                        onClick={() => startSmoothRun(false, practiceEnabled ? rangeStart : 0)}
+                        className="px-2.5 py-1.5 text-xs rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
+                      >
+                        Od początku
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleJumpBarBack}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
+                      title="Cofnij na początek taktu"
+                    >
+                      <SkipBack className="w-3.5 h-3.5" />
+                      Takt
+                    </button>
+                  </>
+                )
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleJumpBarBack}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
+                    title="Cofnij na początek taktu"
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                    Takt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSkipNote}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-[#1c2330] border border-[#293345] text-[#cbd5e1] hover:text-white cursor-pointer whitespace-nowrap"
+                    title="Pomiń bieżącą nutę"
+                  >
+                    Pomiń
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBpm((v) => Math.max(35, v - 5))}
+                  className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
+                  aria-label="Wolniej"
+                >
+                  −
+                </button>
+                <span className="font-mono tabular-nums text-[#f1f5f9] min-w-[54px] text-center">
+                  {bpm} BPM
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBpm((v) => Math.min(160, v + 5))}
+                  className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
+                  aria-label="Szybciej"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-[#293345]/60">
+            {syncNotice ? (
+              <span className="font-medium text-[#6b9be0]">{syncNotice}</span>
+            ) : isWaitingForNote ? (
+              <span className="font-medium text-[#f0c04a]">
+                Czekam na Twój dźwięk — zagraj nutę lub kolejną, żeby płynnie wrócić na tor.
+              </span>
+            ) : isPaused ? (
+              <span className="text-[#f0c04a]">Pauza — naciśnij „Wznów”, gdy będziesz gotowy.</span>
+            ) : settings.validatorMode === 'tempo' ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#cbd5e1]">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.elasticTempo}
+                    onChange={(e) => onUpdateSettings({ elasticTempo: e.target.checked })}
+                    className="accent-[#a4e01a]"
+                  />
+                  Elastyczne tempo (czeka i dostraja się, gdy się zgubisz)
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={useCountIn}
                     onChange={(e) => setUseCountIn(e.target.checked)}
-                    className="accent-[#a4e01a]"
+                    className="accent-[#6b9be0]"
                   />
                   Odliczanie
                 </label>
-              </>
+              </div>
             ) : (
-              <span className="text-xs text-[#cbd5e1]">
-                Wskaźnik czeka na Ciebie — graj swoim tempem.
+              <span className="text-[#8fa0b5]">
+                Wskaźnik czeka na Ciebie — możesz też kliknąć dowolną nutę, żeby zacząć od niej.
               </span>
             )}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setBpm((v) => Math.max(35, v - 5))}
-                className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
-                aria-label="Wolniej"
-              >
-                −
-              </button>
-              <span className="font-mono tabular-nums text-[#f1f5f9] min-w-[54px] text-center">
-                {bpm} BPM
-              </span>
-              <button
-                type="button"
-                onClick={() => setBpm((v) => Math.min(160, v + 5))}
-                className="w-7 h-7 rounded-md bg-[#1c2330] border border-[#293345] font-mono text-[#cbd5e1] cursor-pointer"
-                aria-label="Szybciej"
-              >
-                +
-              </button>
-            </div>
           </div>
         </div>
       )}
@@ -1719,6 +2119,16 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
                     W tempie
                   </button>
                 </div>
+
+                <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.elasticTempo}
+                    onChange={(e) => onUpdateSettings({ elasticTempo: e.target.checked })}
+                    className="accent-[#a4e01a]"
+                  />
+                  Elastyczne tempo
+                </label>
 
                 <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
                   <input

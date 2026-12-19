@@ -24,6 +24,7 @@ interface ScrollingStaffProps {
   notation: NotationSystem;
   lightStaff: boolean;
   toleranceCents: number;
+  isWaiting?: boolean;
   rangeStart?: number;
   rangeEnd?: number;
   onSelectNote?: (index: number) => void;
@@ -87,6 +88,7 @@ export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
   notation,
   lightStaff,
   toleranceCents,
+  isWaiting = false,
   rangeStart,
   rangeEnd,
   onSelectNote,
@@ -298,16 +300,16 @@ export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
           width={36}
           height={HEIGHT - 28}
           rx={8}
-          fill={palette.playheadFill}
+          fill={isWaiting ? 'rgba(240, 192, 74, 0.16)' : palette.playheadFill}
         />
         <line
           x1={playheadX}
           y1={14}
           x2={playheadX}
           y2={HEIGHT - 14}
-          stroke={palette.playhead}
+          stroke={isWaiting ? palette.adjusted : palette.playhead}
           strokeWidth={2}
-          strokeOpacity={0.75}
+          strokeOpacity={0.8}
         />
 
         {/* Smoothly scrolling track */}

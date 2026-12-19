@@ -79,6 +79,7 @@ export interface AppSettings {
   micSensitivity: number; // 1 (low) to 10 (high)
   playClickDuringPractice: boolean;
   validatorMode: 'wait' | 'tempo';
+  elasticTempo: boolean;
 }
 
 export interface ActivePitch {
