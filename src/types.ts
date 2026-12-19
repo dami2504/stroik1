@@ -25,6 +25,12 @@ export interface ScoreNote {
   lyric?: string;
 }
 
+export interface NoteSlur {
+  start: number; // inclusive index in Piece.notes
+  end: number; // inclusive index in Piece.notes
+  kind?: 'slur' | 'tie';
+}
+
 export interface Piece {
   id: string;
   title: string;
@@ -38,6 +44,7 @@ export interface Piece {
   description: string;
   tips: string;
   notes: ScoreNote[];
+  slurs?: NoteSlur[];
   isCustom?: boolean;
 }
 

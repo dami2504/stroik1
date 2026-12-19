@@ -51,6 +51,27 @@ function yForPos(diatonicPos: number): number {
   return STAFF_BOTTOM - (diatonicPos - 30) * HALF_STEP;
 }
 
+function buildSlurPath(
+  sx1: number,
+  sy1: number,
+  sx2: number,
+  sy2: number,
+  dir: 1 | -1,
+  isTie: boolean,
+  extremeY: number
+): string {
+  const span = Math.max(12, sx2 - sx1);
+  const baseDepth = isTie ? Math.min(12, Math.max(7, span * 0.2)) : Math.min(24, Math.max(13, span * 0.14));
+  const midBaseY = (sy1 + sy2) / 2;
+  const cx = (sx1 + sx2) / 2;
+  const clearY = extremeY + dir * (isTie ? 11 : 15);
+  const apexTarget =
+    dir === 1 ? Math.max(midBaseY + baseDepth, clearY) : Math.min(midBaseY - baseDepth, clearY);
+  const cy = 2 * apexTarget - midBaseY;
+  const thick = isTie ? 2.4 : 3.2;
+  return `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cx.toFixed(1)} ${(cy + dir * thick).toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)} Q ${cx.toFixed(1)} ${(cy - dir * thick * 0.35).toFixed(1)} ${sx1.toFixed(1)} ${sy1.toFixed(1)} Z`;
+}
+
 export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
   piece,
   playheadBeatRef,
@@ -387,6 +408,47 @@ export const ScrollingStaff: React.FC<ScrollingStaffProps> = ({
                 </g>
               );
             })}
+
+            {/* Legato slurs and ties */}
+            {piece.slurs &&
+              piece.slurs.map((slur, si) => {
+                const startNote = score.items[slur.start];
+                const endNote = score.items[slur.end];
+                if (!startNote || !endNote || endNote.index <= startNote.index) return null;
+
+                const spanned = score.items.slice(startNote.index, endNote.index + 1);
+                const avgPos =
+                  spanned.reduce((acc, n) => acc + n.diatonicPos, 0) / Math.max(1, spanned.length);
+                const dir: 1 | -1 = avgPos < 34 ? 1 : -1;
+                const isTie = slur.kind === 'tie';
+
+                const sx1 = startNote.x + (isTie ? 5 : 2);
+                const sx2 = endNote.x - (isTie ? 5 : 2);
+                if (sx2 <= sx1 + 4) return null;
+
+                const offset = isTie ? 8 : 10;
+                const sy1 = yForPos(startNote.diatonicPos) + dir * offset;
+                const sy2 = yForPos(endNote.diatonicPos) + dir * offset;
+                const extremeY =
+                  dir === 1
+                    ? Math.max(...spanned.map((n) => yForPos(n.diatonicPos)))
+                    : Math.min(...spanned.map((n) => yForPos(n.diatonicPos)));
+
+                const outsideRange =
+                  rangeStart !== undefined &&
+                  rangeEnd !== undefined &&
+                  (slur.end < rangeStart || slur.start > rangeEnd);
+
+                return (
+                  <path
+                    key={`slur-${si}`}
+                    d={buildSlurPath(sx1, sy1, sx2, sy2, dir, isTie, extremeY)}
+                    fill={palette.ink}
+                    fillOpacity={outsideRange ? 0.2 : 0.85}
+                    aria-hidden="true"
+                  />
+                );
+              })}
 
             {/* Notes */}
             {score.items.map((pn) => {

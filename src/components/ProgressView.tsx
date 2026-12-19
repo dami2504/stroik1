@@ -1,15 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Download,
   Play,
   Target,
   Trash2,
   TrendingUp,
+  Upload,
   Volume2,
 } from 'lucide-react';
 import { formatNoteName, midiToFreq } from '../music/theory';
 import { playReferenceTone } from '../audio/engine';
+import { exportBackupJson, importBackupJson } from '../storage';
 import {
   AppSettings,
   FindNoteStats,
@@ -28,6 +31,13 @@ interface ProgressViewProps {
   onPracticePiece: (piece: Piece) => void;
   onGoToFindNote: () => void;
   onClearHistory: () => void;
+  onBackupImported: (data: {
+    settings?: AppSettings;
+    customPieces?: Piece[];
+    records?: Record<string, PracticeRecord>;
+    sessions?: PracticeSession[];
+    findStats?: FindNoteStats;
+  }) => void;
 }
 
 const STRING_ORDER: ViolinStringName[] = ['G', 'D', 'A', 'E'];
@@ -63,8 +73,57 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   onPracticePiece,
   onGoToFindNote,
   onClearHistory,
+  onBackupImported,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportBackup = () => {
+    try {
+      const json = exportBackupJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `skrzypce-studio-kopia-${dateStamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupMsg({ text: 'Zapisano kopię zapasową (plik .json). Możesz ją schować w iCloud / Plikach.' });
+    } catch {
+      setBackupMsg({ text: 'Nie udało się utworzyć kopii zapasowej.', isError: true });
+    }
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importBackupJson(text);
+      if (res.error) {
+        setBackupMsg({ text: res.error, isError: true });
+        return;
+      }
+      onBackupImported({
+        settings: res.settings,
+        customPieces: res.customPieces,
+        records: res.records,
+        sessions: res.sessions,
+        findStats: res.findStats,
+      });
+      setBackupMsg({
+        text: `Przywrócono kopię zapasową (nowe sesje: ${res.addedSessions ?? 0}, nowe utwory/etiudy: ${res.addedPieces ?? 0}).`,
+      });
+    } catch {
+      setBackupMsg({ text: 'Nie udało się odczytać pliku kopii.', isError: true });
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = '';
+    }
+  };
 
   const analytics = useMemo(() => {
     const totalSessions = sessions.length;
@@ -322,6 +381,49 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Local backup bar (portable .json independent of browser updates or domain changes) */}
+      <div className="bg-[#141923] border border-[#293345] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <span className="text-[#8fa0b5]">
+          Dane zostają po aktualizacjach aplikacji na tym samym adresie. Zrób kopię, aby przenieść postępy np. między telefonem a komputerem:
+        </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c2330] border border-[#293345] text-[#f1f5f9] hover:border-[#6b9be0] cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#6b9be0]" />
+            Eksportuj kopię
+          </button>
+          <input
+            ref={backupInputRef}
+            type="file"
+            onChange={handleImportBackup}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => backupInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1c2330] border border-[#293345] text-[#f1f5f9] hover:border-[#a4e01a] cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5 text-[#a4e01a]" />
+            Przywróć z pliku
+          </button>
+        </div>
+      </div>
+
+      {backupMsg && (
+        <div
+          className={`rounded-lg px-3.5 py-2 text-xs border ${
+            backupMsg.isError
+              ? 'bg-[#ff5e57]/12 border-[#ff5e57]/50 text-[#ff9f9b]'
+              : 'bg-[#a4e01a]/12 border-[#a4e01a]/50 text-[#a4e01a]'
+          }`}
+        >
+          {backupMsg.text}
+        </div>
+      )}
 
       {!hasData ? (
         <div className="bg-[#141923] border border-[#293345] rounded-xl p-8 text-center space-y-4">

@@ -55,6 +55,28 @@ function yForPos(rowTop: number, diatonicPos: number): number {
   return rowTop + STAFF_BOTTOM_OFFSET - (diatonicPos - 30) * HALF_STEP;
 }
 
+function buildSlurPath(
+  sx1: number,
+  sy1: number,
+  sx2: number,
+  sy2: number,
+  dir: 1 | -1,
+  isTie: boolean,
+  extremeY: number
+): string {
+  const span = Math.max(12, sx2 - sx1);
+  const baseDepth = isTie ? Math.min(12, Math.max(7, span * 0.22)) : Math.min(24, Math.max(13, span * 0.16));
+  const midBaseY = (sy1 + sy2) / 2;
+  const cx = (sx1 + sx2) / 2;
+  const clearY = extremeY + dir * (isTie ? 11 : 15);
+  const apexTarget =
+    dir === 1 ? Math.max(midBaseY + baseDepth, clearY) : Math.min(midBaseY - baseDepth, clearY);
+  // Quadratic Bézier hits y(0.5) = 0.25*sy1 + 0.5*cy + 0.25*sy2 => cy = 2*apex - 0.5*(sy1+sy2)
+  const cy = 2 * apexTarget - midBaseY;
+  const thick = isTie ? 2.4 : 3.2;
+  return `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cx.toFixed(1)} ${(cy + dir * thick).toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)} Q ${cx.toFixed(1)} ${(cy - dir * thick * 0.35).toFixed(1)} ${sx1.toFixed(1)} ${sy1.toFixed(1)} Z`;
+}
+
 export const SheetMusic: React.FC<SheetMusicProps> = ({
   piece,
   currentIndex,
@@ -545,6 +567,56 @@ export const SheetMusic: React.FC<SheetMusicProps> = ({
                   </g>
                 );
               })}
+
+              {/* Legato slurs and ties */}
+              {piece.slurs &&
+                row.notes.length > 0 &&
+                piece.slurs.map((slur, si) => {
+                  const rowFirstIdx = row.notes[0].index;
+                  const rowLastIdx = row.notes[row.notes.length - 1].index;
+                  if (slur.end < rowFirstIdx || slur.start > rowLastIdx) return null;
+
+                  const partialLeft = slur.start < rowFirstIdx;
+                  const partialRight = slur.end > rowLastIdx;
+                  const startNote =
+                    row.notes.find((n) => n.index === Math.max(slur.start, rowFirstIdx)) ?? row.notes[0];
+                  const endNote =
+                    row.notes.find((n) => n.index === Math.min(slur.end, rowLastIdx)) ??
+                    row.notes[row.notes.length - 1];
+                  if (startNote.index === endNote.index && !partialLeft && !partialRight) return null;
+
+                  const spanned = row.notes.filter(
+                    (n) => n.index >= startNote.index && n.index <= endNote.index
+                  );
+                  const avgPos =
+                    spanned.reduce((acc, n) => acc + n.diatonicPos, 0) / Math.max(1, spanned.length);
+                  // Curve away from stems: below noteheads when stems go up, above when stems go down
+                  const dir: 1 | -1 = avgPos < 34 ? 1 : -1;
+                  const isTie = slur.kind === 'tie';
+
+                  const sx1 = partialLeft ? Math.max(layout.leftPad + layout.clefWidth + layout.keySigWidth + 10, startNote.x - 16) : startNote.x + (isTie ? 5 : 2);
+                  const sx2 = partialRight ? Math.min(endX - 4, endNote.x + 18) : endNote.x - (isTie ? 5 : 2);
+                  if (sx2 <= sx1 + 4) return null;
+
+                  const offset = isTie ? 8 : 10;
+                  const sy1 = yForPos(rowTop, startNote.diatonicPos) + dir * offset;
+                  const sy2 = yForPos(rowTop, endNote.diatonicPos) + dir * offset;
+                  const extremeY =
+                    dir === 1
+                      ? Math.max(...spanned.map((n) => yForPos(rowTop, n.diatonicPos)))
+                      : Math.min(...spanned.map((n) => yForPos(rowTop, n.diatonicPos)));
+
+                  const d = buildSlurPath(sx1, sy1, sx2, sy2, dir, isTie, extremeY);
+                  return (
+                    <path
+                      key={`slur-${row.rowIndex}-${si}`}
+                      d={d}
+                      fill={palette.ink}
+                      fillOpacity={printMode ? 0.95 : 0.85}
+                      aria-hidden="true"
+                    />
+                  );
+                })}
 
               {/* Notes */}
               {row.notes.map((pn) => {

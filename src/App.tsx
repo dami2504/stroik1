@@ -221,6 +221,23 @@ export default function App() {
     setFindStats(cleared.findStats);
   }, []);
 
+  const handleBackupImported = useCallback(
+    (data: {
+      settings?: AppSettings;
+      customPieces?: Piece[];
+      records?: Record<string, PracticeRecord>;
+      sessions?: PracticeSession[];
+      findStats?: FindNoteStats;
+    }) => {
+      if (data.settings) setSettings(data.settings);
+      if (data.customPieces) setCustomPieces(data.customPieces);
+      if (data.records) setRecords(data.records);
+      if (data.sessions) setSessions(data.sessions);
+      if (data.findStats) setFindStats(data.findStats);
+    },
+    []
+  );
+
   const handleAddCustomPiece = useCallback((piece: Piece) => {
     setCustomPieces((prev) => {
       const next = [...prev, piece];
@@ -397,6 +414,7 @@ export default function App() {
             onPracticePiece={handleSelectPiece}
             onGoToFindNote={() => setView('pozycje')}
             onClearHistory={handleClearHistory}
+            onBackupImported={handleBackupImported}
           />
         )}
 

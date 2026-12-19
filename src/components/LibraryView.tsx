@@ -444,6 +444,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         return;
       }
       setImportWarning(parsed.warning ?? null);
+      const slurCount = parsed.slurs?.length ?? 0;
+      const slurText = slurCount > 0 ? `, ${slurCount} łuków legato` : '';
       setImportedPiece({
         id: 'import-preview',
         title: parsed.title || file.name.replace(/\.[^.]+$/, ''),
@@ -454,9 +456,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         keySharps: getKeySharps(parsed.keySignature),
         timeSignature: parsed.timeSignature,
         defaultBpm: parsed.defaultBpm,
-        description: `Zaimportowano z pliku ${file.name} (${parsed.notes.length} nut).`,
+        description: `Zaimportowano z pliku ${file.name} (${parsed.notes.length} nut${slurText}).`,
         tips: 'Kliknij nutę, aby posłuchać wzorca. Trudne fragmenty ćwicz wolniej w trybie Ćwicz.',
         notes: parsed.notes,
+        slurs: parsed.slurs,
         isCustom: true,
       });
     } catch {
@@ -476,6 +479,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return;
     }
     setImportWarning(parsed.warning ?? null);
+    const slurCount = parsed.slurs?.length ?? 0;
+    const slurText = slurCount > 0 ? `, ${slurCount} łuków legato` : '';
     setImportedPiece({
       id: 'import-preview',
       title: parsed.title,
@@ -486,9 +491,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       keySharps: getKeySharps(parsed.keySignature),
       timeSignature: parsed.timeSignature,
       defaultBpm: parsed.defaultBpm,
-      description: `Zaimportowano z notacji ABC (${parsed.notes.length} nut).`,
+      description: `Zaimportowano z notacji ABC (${parsed.notes.length} nut${slurText}).`,
       tips: 'Kliknij nutę, aby posłuchać wzorca. Trudne takty możesz zapętlić w trybie Ćwicz.',
       notes: parsed.notes,
+      slurs: parsed.slurs,
       isCustom: true,
     });
   };

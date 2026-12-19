@@ -1144,41 +1144,76 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
         />
       )}
 
-      {/* Prominent Play-Along Action Strip directly under the staff */}
+      {/* Mode & Action Strip directly under the staff */}
       {!isFinished && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[#141923] border border-[#293345] rounded-xl px-3 py-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                sessionActive ? stopContinuousLoop() : startSmoothRun(false)
-              }
-              className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap ${
-                sessionActive
-                  ? 'bg-[#ff5e57] text-white hover:brightness-110'
-                  : 'bg-[#a4e01a] text-[#0d1f05] hover:brightness-110'
-              }`}
-            >
-              {sessionActive ? (
-                <Square className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current" />
-              )}
-              {sessionActive ? 'Zatrzymaj' : 'Start płynnej gry'}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#0b0e14] rounded-lg border border-[#293345]">
+              <button
+                type="button"
+                onClick={() => {
+                  stopContinuousLoop();
+                  onUpdateSettings({ validatorMode: 'wait' });
+                }}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                  settings.validatorMode === 'wait' && !sessionActive
+                    ? 'bg-[#a4e01a] text-[#0d1f05] font-semibold'
+                    : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
+                }`}
+              >
+                Krok po kroku
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ validatorMode: 'tempo' })}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                  settings.validatorMode === 'tempo' || sessionActive
+                    ? 'bg-[#6b9be0] text-[#06142b] font-semibold'
+                    : 'text-[#8fa0b5] hover:text-[#f1f5f9]'
+                }`}
+              >
+                W tempie
+              </button>
+            </div>
 
-            <label className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useCountIn}
-                onChange={(e) => setUseCountIn(e.target.checked)}
-                className="accent-[#a4e01a]"
-              />
-              Odliczanie
-            </label>
+            {settings.validatorMode === 'tempo' || sessionActive ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    sessionActive ? stopContinuousLoop() : startSmoothRun(false)
+                  }
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer whitespace-nowrap ${
+                    sessionActive
+                      ? 'bg-[#ff5e57] text-white hover:brightness-110'
+                      : 'bg-[#a4e01a] text-[#0d1f05] hover:brightness-110'
+                  }`}
+                >
+                  {sessionActive ? (
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  {sessionActive ? 'Zatrzymaj' : 'Start'}
+                </button>
+                <label className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useCountIn}
+                    onChange={(e) => setUseCountIn(e.target.checked)}
+                    className="accent-[#a4e01a]"
+                  />
+                  Odliczanie
+                </label>
+              </>
+            ) : (
+              <span className="text-xs text-[#cbd5e1]">
+                Wskaźnik czeka na Ciebie — graj swoim tempem.
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-2 text-xs">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1244,7 +1279,9 @@ export const ValidatorView: React.FC<ValidatorViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => startSmoothRun(false)}
+                onClick={() =>
+                  settings.validatorMode === 'tempo' ? startSmoothRun(false) : resetPractice()
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#1c2330] border border-[#293345] text-[#f1f5f9] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />

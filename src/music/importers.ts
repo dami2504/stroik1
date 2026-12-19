@@ -1,5 +1,5 @@
 import { strFromU8, unzipSync } from 'fflate';
-import { NoteDuration, ScoreNote } from '../types';
+import { NoteDuration, NoteSlur, ScoreNote } from '../types';
 import { FLAT_ORDER_STEPS, SHARP_ORDER_STEPS, getKeySharps } from './theory';
 
 export interface ImportedScoreResult {
@@ -9,6 +9,7 @@ export interface ImportedScoreResult {
   timeSignature: { num: number; den: number };
   defaultBpm: number;
   notes: ScoreNote[];
+  slurs?: NoteSlur[];
   warning?: string;
   error?: string;
 }
@@ -144,6 +145,9 @@ export function parseMusicXml(xmlText: string): ImportedScoreResult {
   let transposedCount = 0;
 
   const notes: ScoreNote[] = [];
+  const slurs: NoteSlur[] = [];
+  const openSlurs = new Map<string, number>();
+  const openTies = new Map<number, number>();
   const measures = Array.from(firstPart.querySelectorAll(':scope > measure'));
 
   for (const measure of measures) {
@@ -203,7 +207,41 @@ export function parseMusicXml(xmlText: string): ImportedScoreResult {
       const beats = durVal / divisions;
       const duration = beatsToDuration(beats);
 
+      const noteIdx = notes.length;
       notes.push({ midi, duration });
+
+      // Parse MusicXML ties (<tie> and <notations><tied>) — process stop before start for tie chains
+      const tieEls = Array.from(noteEl.querySelectorAll('tie, notations > tied'));
+      const tieHasStop = tieEls.some((el) => el.getAttribute('type') === 'stop');
+      const tieHasStart = tieEls.some((el) => el.getAttribute('type') === 'start');
+      if (tieHasStop) {
+        const startIdx = openTies.get(midi);
+        if (startIdx !== undefined && noteIdx > startIdx) {
+          slurs.push({ start: startIdx, end: noteIdx, kind: 'tie' });
+        }
+        openTies.delete(midi);
+      }
+      if (tieHasStart) {
+        openTies.set(midi, noteIdx);
+      }
+
+      // Parse MusicXML slurs (<notations><slur>) — process stop before start for touching slurs
+      const slurEls = Array.from(noteEl.querySelectorAll('notations > slur'));
+      for (const slurEl of slurEls) {
+        if (slurEl.getAttribute('type') !== 'stop') continue;
+        const num = slurEl.getAttribute('number') || '1';
+        const startIdx = openSlurs.get(num);
+        if (startIdx !== undefined && noteIdx > startIdx) {
+          slurs.push({ start: startIdx, end: noteIdx, kind: 'slur' });
+        }
+        openSlurs.delete(num);
+      }
+      for (const slurEl of slurEls) {
+        if (slurEl.getAttribute('type') !== 'start') continue;
+        const num = slurEl.getAttribute('number') || '1';
+        openSlurs.set(num, noteIdx);
+      }
+
       if (notes.length >= 96) break;
     }
     if (notes.length >= 96) break;
@@ -212,6 +250,18 @@ export function parseMusicXml(xmlText: string): ImportedScoreResult {
   if (notes.length === 0) {
     return { ...empty, error: 'Nie znaleziono żadnych nut do gry w tym pliku MusicXML.' };
   }
+
+  // Deduplicate identical spans and sort by start index
+  const uniqueSlurs: NoteSlur[] = [];
+  const seenSpan = new Set<string>();
+  for (const s of slurs) {
+    const key = `${s.kind ?? 'slur'}:${s.start}-${s.end}`;
+    if (!seenSpan.has(key) && s.end > s.start && s.end < notes.length) {
+      seenSpan.add(key);
+      uniqueSlurs.push(s);
+    }
+  }
+  uniqueSlurs.sort((a, b) => a.start - b.start || a.end - b.end);
 
   let warning: string | undefined;
   if (transposedCount > 0) {
@@ -227,6 +277,7 @@ export function parseMusicXml(xmlText: string): ImportedScoreResult {
     timeSignature,
     defaultBpm,
     notes,
+    slurs: uniqueSlurs.length > 0 ? uniqueSlurs : undefined,
     warning,
   };
 }
@@ -315,19 +366,37 @@ export function parseAbcNotation(abcText: string): ImportedScoreResult {
 
   // Strip chord symbols like "G" or "Am" and decorations !trill!
   const cleaned = body.replace(/"[^"]*"/g, ' ').replace(/![^!]*!/g, ' ');
-  const tokenRegex = /(\^{1,2}|_{1,2}|=)?([A-Ga-gz])([',]*)(\d*(?:\/\d*)?)/g;
+  const tokenRegex = /(\()|(\))|(\^{1,2}|_{1,2}|=)?([A-Ga-gz])([',]*)(\d*(?:\/\d*)?)(-?)/g;
 
   const notes: ScoreNote[] = [];
+  const slurs: NoteSlur[] = [];
+  const slurStack: number[] = [];
+  let pendingSlurStarts = 0;
+  let pendingTieStart: number | null = null;
   let transposedCount = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRegex.exec(cleaned)) !== null) {
-    const accTok = match[1] ?? '';
-    const letterRaw = match[2];
+    if (match[1] === '(') {
+      pendingSlurStarts += 1;
+      continue;
+    }
+    if (match[2] === ')') {
+      const startIdx = slurStack.pop();
+      const endIdx = notes.length - 1;
+      if (startIdx !== undefined && endIdx > startIdx) {
+        slurs.push({ start: startIdx, end: endIdx, kind: 'slur' });
+      }
+      continue;
+    }
+
+    const accTok = match[3] ?? '';
+    const letterRaw = match[4];
     if (letterRaw === 'z') continue; // skip rests
 
-    const octaveMarks = match[3] ?? '';
-    const lenTok = match[4] ?? '';
+    const octaveMarks = match[5] ?? '';
+    const lenTok = match[6] ?? '';
+    const hasTie = match[7] === '-';
 
     const upper = letterRaw.toUpperCase();
     const isLower = letterRaw === letterRaw.toLowerCase();
@@ -361,14 +430,31 @@ export function parseAbcNotation(abcText: string): ImportedScoreResult {
       }
     }
 
+    const noteIdx = notes.length;
+    while (pendingSlurStarts > 0) {
+      slurStack.push(noteIdx);
+      pendingSlurStarts -= 1;
+    }
+
     const duration = beatsToDuration(unitBeats * mult);
     notes.push({ midi, duration });
+
+    if (pendingTieStart !== null && noteIdx > pendingTieStart) {
+      slurs.push({ start: pendingTieStart, end: noteIdx, kind: 'tie' });
+      pendingTieStart = null;
+    }
+    if (hasTie) {
+      pendingTieStart = noteIdx;
+    }
+
     if (notes.length >= 96) break;
   }
 
   if (notes.length === 0) {
     return { ...empty, error: 'Nie udało się odczytać żadnych nut z zapisu ABC.' };
   }
+
+  slurs.sort((a, b) => a.start - b.start || a.end - b.end);
 
   let warning: string | undefined;
   if (transposedCount > 0) {
@@ -382,6 +468,7 @@ export function parseAbcNotation(abcText: string): ImportedScoreResult {
     timeSignature,
     defaultBpm,
     notes,
+    slurs: slurs.length > 0 ? slurs : undefined,
     warning,
   };
 }
